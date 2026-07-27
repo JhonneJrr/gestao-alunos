@@ -21,20 +21,23 @@ O modelo de dados (as 3 tabelas) está definido em `esquema.sql` — use como
 referência ao escrever criar_tabelas().
 """
 
-# DICA — bibliotecas que você provavelmente vai usar:
-#   import os
-#   import psycopg2
-#   from psycopg2.extras import RealDictCursor   # faz o banco devolver dict, não tupla
-#   from dotenv import load_dotenv               # lê o arquivo .env
+import os
+import psycopg2
+from psycopg2.extras import RealDictCursor
+from dotenv import load_dotenv
+
+load_dotenv()
+
+CONFIG = {
+    "host": os.getenv("DB_HOST", "localhost"),
+    "dbname": os.getenv("DB_NAME", "gestao_alunos"),
+    "user": os.getenv("DB_USER", "curso"),
+    "password": os.getenv("DB_PASSWORD", "senha123"),
+}
 
 
-# TODO: carregue as variáveis do .env (load_dotenv) e monte um CONFIG lendo
-#       DB_HOST, DB_NAME, DB_USER, DB_PASSWORD (dica: os.getenv com um padrão).
-
-
-# TODO: def conectar():
-#   Abra e devolva uma conexão psycopg2 usando o CONFIG.
-#   Dica: passe cursor_factory=RealDictCursor para as linhas virem como dicts.
+def conectar():
+    return psycopg2.connect(cursor_factory=RealDictCursor, **CONFIG)
 
 
 # TODO: def criar_tabelas():
