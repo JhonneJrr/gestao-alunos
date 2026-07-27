@@ -79,23 +79,73 @@ def criar_tabelas():
 # --------------------------------------------------------------------------
 # CRUD de ALUNOS
 # --------------------------------------------------------------------------
-# TODO: inserir_aluno(nome, idade, matricula, media=0)
-#   INSERT na tabela alunos. Dica: use "RETURNING *" para já receber de volta
-#   a linha criada (com o id gerado pelo banco).
-#
-# TODO: listar_alunos()
-#   SELECT de todos os alunos, ordenados por id.
-#   (Fazer aceitar filtros é o Desafio 1 — comece simples.)
-#
-# TODO: buscar_aluno(aluno_id)
-#   SELECT de um aluno por id. Devolva None se não existir.
-#
-# TODO: atualizar_aluno(aluno_id, **campos)
-#   UPDATE parcial: atualize só os campos recebidos. Dica: nomes de coluna
-#   podem entrar por f-string (são do seu código); VALORES vão com %s.
-#
-# TODO: excluir_aluno(aluno_id)
-#   DELETE por id. Devolva True/False (dica: cur.rowcount > 0).
+
+def inserir_aluno(nome, idade, matricula, media=0):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute(
+        """
+        INSERT INTO alunos (nome, idade, matricula, media)
+        VALUES (%s, %s, %s, %s)
+        RETURNING *
+        """,
+        (nome, idade, matricula, media),
+    )
+    aluno = cursor.fetchone()
+    conexao.commit()
+    cursor.close()
+    conexao.close()
+    return aluno
+
+
+def listar_alunos():
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute("SELECT * FROM alunos ORDER BY id")
+    alunos = cursor.fetchall()
+    cursor.close()
+    conexao.close()
+    return alunos
+
+
+def buscar_aluno(aluno_id):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute("SELECT * FROM alunos WHERE id = %s", (aluno_id,))
+    aluno = cursor.fetchone()
+    cursor.close()
+    conexao.close()
+    return aluno
+
+
+def atualizar_aluno(aluno_id, **campos):
+    conexao = conectar()
+    cursor = conexao.cursor()
+
+    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+    valores = list(campos.values())
+    valores.append(aluno_id)
+
+    cursor.execute(
+        f"UPDATE alunos SET {colunas} WHERE id = %s RETURNING *",
+        valores,
+    )
+    aluno = cursor.fetchone()
+    conexao.commit()
+    cursor.close()
+    conexao.close()
+    return aluno
+
+
+def excluir_aluno(aluno_id):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute("DELETE FROM alunos WHERE id = %s", (aluno_id,))
+    excluido = cursor.rowcount > 0
+    conexao.commit()
+    cursor.close()
+    conexao.close()
+    return excluido
 
 
 # --------------------------------------------------------------------------
