@@ -40,9 +40,40 @@ def conectar():
     return psycopg2.connect(cursor_factory=RealDictCursor, **CONFIG)
 
 
-# TODO: def criar_tabelas():
-#   Crie as 3 tabelas com "CREATE TABLE IF NOT EXISTS ..." (veja esquema.sql).
-#   Esta função é chamada no startup da API (main.py).
+def criar_tabelas():
+    conexao = conectar()
+    cursor = conexao.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS alunos (
+            id        SERIAL PRIMARY KEY,
+            nome      VARCHAR(100) NOT NULL,
+            idade     INTEGER,
+            matricula VARCHAR(20) UNIQUE NOT NULL,
+            media     NUMERIC(4,2) DEFAULT 0
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS disciplinas (
+            id            SERIAL PRIMARY KEY,
+            nome          VARCHAR(100) NOT NULL UNIQUE,
+            carga_horaria INTEGER NOT NULL
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS matriculas (
+            id            SERIAL PRIMARY KEY,
+            aluno_id      INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+            disciplina_id INTEGER REFERENCES disciplinas(id) ON DELETE CASCADE,
+            UNIQUE (aluno_id, disciplina_id)
+        )
+    """)
+
+    conexao.commit()
+    cursor.close()
+    conexao.close()
 
 
 # --------------------------------------------------------------------------
