@@ -172,8 +172,54 @@ def excluir_aluno(aluno_id):
 # --------------------------------------------------------------------------
 # CRUD de DISCIPLINAS  (Desafio 2)
 # --------------------------------------------------------------------------
-# TODO: inserir_disciplina, listar_disciplinas, buscar_disciplina,
-#       excluir_disciplina — espelhando o CRUD de alunos.
+
+def inserir_disciplina(nome, carga_horaria):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute(
+        """
+        INSERT INTO disciplinas (nome, carga_horaria)
+        VALUES (%s, %s)
+        RETURNING *
+        """,
+        (nome, carga_horaria),
+    )
+    disciplina = cursor.fetchone()
+    conexao.commit()
+    cursor.close()
+    conexao.close()
+    return disciplina
+
+
+def listar_disciplinas():
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute("SELECT * FROM disciplinas ORDER BY id")
+    disciplinas = cursor.fetchall()
+    cursor.close()
+    conexao.close()
+    return disciplinas
+
+
+def buscar_disciplina(disciplina_id):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute("SELECT * FROM disciplinas WHERE id = %s", (disciplina_id,))
+    disciplina = cursor.fetchone()
+    cursor.close()
+    conexao.close()
+    return disciplina
+
+
+def excluir_disciplina(disciplina_id):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute("DELETE FROM disciplinas WHERE id = %s", (disciplina_id,))
+    excluido = cursor.rowcount > 0
+    conexao.commit()
+    cursor.close()
+    conexao.close()
+    return excluido
 
 
 # --------------------------------------------------------------------------
