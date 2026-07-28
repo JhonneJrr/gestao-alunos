@@ -15,7 +15,7 @@ Depois de implementar, rode (com o venv ativado e o PostgreSQL no ar):
 E explore em: http://127.0.0.1:8000/docs
 """
 
-from typing import List
+from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, status
 from psycopg2.errors import UniqueViolation
@@ -47,8 +47,8 @@ def criar_aluno(aluno: AlunoEntrada):
 
 
 @app.get("/alunos", response_model=List[AlunoSaida])
-def listar_alunos():
-    return db.listar_alunos()
+def listar_alunos(idade_minima: Optional[int] = None, media_minima: Optional[float] = None, q: Optional[str] = None):
+    return db.listar_alunos(idade_minima, media_minima, q)
 
 
 @app.get("/alunos/{aluno_id}", response_model=AlunoSaida)

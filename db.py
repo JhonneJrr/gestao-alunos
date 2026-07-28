@@ -98,10 +98,31 @@ def inserir_aluno(nome, idade, matricula, media=0):
     return aluno
 
 
-def listar_alunos():
+def listar_alunos(idade_minima=None, media_minima=None, q=None):
     conexao = conectar()
     cursor = conexao.cursor()
-    cursor.execute("SELECT * FROM alunos ORDER BY id")
+
+    condicoes = []
+    valores = []
+
+    if idade_minima is not None:
+        condicoes.append("idade >= %s")
+        valores.append(idade_minima)
+
+    if media_minima is not None:
+        condicoes.append("media >= %s")
+        valores.append(media_minima)
+
+    if q is not None:
+        condicoes.append("nome ILIKE %s")
+        valores.append(f"%{q}%")
+
+    sql = "SELECT * FROM alunos"
+    if condicoes:
+        sql += " WHERE " + " AND ".join(condicoes)
+    sql += " ORDER BY id"
+
+    cursor.execute(sql, valores)
     alunos = cursor.fetchall()
     cursor.close()
     conexao.close()
