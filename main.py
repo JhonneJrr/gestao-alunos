@@ -15,38 +15,64 @@ Depois de implementar, rode (com o venv ativado e o PostgreSQL no ar):
 E explore em: http://127.0.0.1:8000/docs
 """
 
-# DICA — o que você vai importar:
-#   from typing import List
-#   from fastapi import FastAPI, HTTPException, status
-#   from psycopg2.errors import UniqueViolation   # para tratar duplicidade
-#   import db
-#   from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida  # e disciplinas
+from typing import List
+
+from fastapi import FastAPI, HTTPException, status
+from psycopg2.errors import UniqueViolation
+
+import db
+from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida
+
+app = FastAPI(title="Gestão de Alunos")
 
 
-# TODO: crie a aplicação -> app = FastAPI(title="Gestão de Alunos")
-#       (a variável PRECISA se chamar `app` — é o que o uvicorn procura.)
+@app.on_event("startup")
+def ao_iniciar():
+    db.criar_tabelas()
 
-# TODO: registre o startup para criar as tabelas:
-#   @app.on_event("startup")
-#   def ao_iniciar():
-#       db.criar_tabelas()
 
-# TODO: GET /  -> uma mensagem de boas-vindas (ex.: aponte para /docs).
+@app.get("/")
+def raiz():
+    return {"mensagem": "API de Gestão de Alunos. Veja /docs para os endpoints."}
 
 
 # ========================= ALUNOS =========================
-# Verbo/rota/status que você deve implementar (o "coração" do REST):
-#
-#   POST   /alunos            -> 201 Created; devolva o objeto criado.
-#                                Trate matrícula duplicada com 409 Conflict
-#                                (except UniqueViolation).
-#   GET    /alunos            -> 200; lista. (Filtros = Desafio 1.)
-#   GET    /alunos/{id}       -> 200 com o aluno, ou 404 se não existir.
-#   PATCH  /alunos/{id}       -> 200; atualização parcial. Dica:
-#                                payload.model_dump(exclude_unset=True).
-#   DELETE /alunos/{id}       -> 204 No Content; 404 se não existir.
-#
-# Lembre: use response_model=AlunoSaida e status_code=status.HTTP_201_CREATED etc.
+
+@app.post("/alunos", response_model=AlunoSaida, status_code=status.HTTP_201_CREATED)
+def criar_aluno(aluno: AlunoEntrada):
+    try:
+        return db.inserir_aluno(aluno.nome, aluno.idade, aluno.matricula, aluno.media)
+    except UniqueViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
+
+
+@app.get("/alunos", response_model=List[AlunoSaida])
+def listar_alunos():
+    return db.listar_alunos()
+
+
+@app.get("/alunos/{aluno_id}", response_model=AlunoSaida)
+def buscar_aluno(aluno_id: int):
+    aluno = db.buscar_aluno(aluno_id)
+    if aluno is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
+    return aluno
+
+
+@app.patch("/alunos/{aluno_id}", response_model=AlunoSaida)
+def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
+    if db.buscar_aluno(aluno_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
+
+    campos = aluno.model_dump(exclude_unset=True)
+    return db.atualizar_aluno(aluno_id, **campos)
+
+
+@app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT)
+def excluir_aluno(aluno_id: int):
+    excluido = db.excluir_aluno(aluno_id)
+    if not excluido:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
 
 
 # ========================= DISCIPLINAS (Desafio 2) =========================
