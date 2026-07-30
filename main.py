@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException, status
 from psycopg2.errors import UniqueViolation
 
 import db
-from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida
+from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida
 
 app = FastAPI(title="Gestão de Alunos")
 
@@ -76,8 +76,25 @@ def excluir_aluno(aluno_id: int):
 
 
 # ========================= DISCIPLINAS (Desafio 2) =========================
-# POST /disciplinas (201, 409 se duplicado) · GET /disciplinas (200) ·
-# DELETE /disciplinas/{id} (204, 404 se não existir).
+
+@app.post("/disciplinas", response_model=DisciplinaSaida, status_code=status.HTTP_201_CREATED)
+def criar_disciplina(disciplina: DisciplinaEntrada):
+    try:
+        return db.inserir_disciplina(disciplina.nome, disciplina.carga_horaria)
+    except UniqueViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
+
+
+@app.get("/disciplinas", response_model=List[DisciplinaSaida])
+def listar_disciplinas():
+    return db.listar_disciplinas()
+
+
+@app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT)
+def excluir_disciplina(disciplina_id: int):
+    excluido = db.excluir_disciplina(disciplina_id)
+    if not excluido:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
 
 
 # ========================= MATRÍCULAS (Desafio 3) =========================

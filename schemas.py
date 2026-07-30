@@ -45,5 +45,13 @@ class AlunoSaida(BaseModel):
 # --------------------------------------------------------------------------
 # DISCIPLINA  (Desafio 2)
 # --------------------------------------------------------------------------
-# TODO: DisciplinaEntrada (nome, carga_horaria) e DisciplinaSaida (id, nome,
-#   carga_horaria). Dica: carga_horaria=Field(gt=0) exige valor positivo.
+
+class DisciplinaEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=100)
+    carga_horaria: int = Field(gt=0)
+
+
+class DisciplinaSaida(BaseModel):
+    id: int
+    nome: str
+    carga_horaria: int
