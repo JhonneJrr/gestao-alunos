@@ -225,10 +225,37 @@ def excluir_disciplina(disciplina_id):
 # --------------------------------------------------------------------------
 # MATRÍCULAS — relacionamento aluno <-> disciplina  (Desafio 3)
 # --------------------------------------------------------------------------
-# TODO: matricular(aluno_id, disciplina_id)
-#   INSERT na tabela matriculas. Dica: "ON CONFLICT DO NOTHING" evita erro se
-#   a matrícula já existir.
-#
-# TODO: disciplinas_do_aluno(aluno_id)
-#   Liste as disciplinas em que o aluno está matriculado. Dica: use JOIN entre
-#   disciplinas e matriculas.
+
+def matricular(aluno_id, disciplina_id):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute(
+        """
+        INSERT INTO matriculas (aluno_id, disciplina_id)
+        VALUES (%s, %s)
+        ON CONFLICT DO NOTHING
+        """,
+        (aluno_id, disciplina_id),
+    )
+    conexao.commit()
+    cursor.close()
+    conexao.close()
+
+
+def disciplinas_do_aluno(aluno_id):
+    conexao = conectar()
+    cursor = conexao.cursor()
+    cursor.execute(
+        """
+        SELECT disciplinas.*
+        FROM disciplinas
+        JOIN matriculas ON matriculas.disciplina_id = disciplinas.id
+        WHERE matriculas.aluno_id = %s
+        ORDER BY disciplinas.id
+        """,
+        (aluno_id,),
+    )
+    disciplinas = cursor.fetchall()
+    cursor.close()
+    conexao.close()
+    return disciplinas
