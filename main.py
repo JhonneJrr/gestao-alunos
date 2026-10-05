@@ -18,14 +18,14 @@ E explore em: http://127.0.0.1:8000/docs
 import os
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg2.errors import UniqueViolation
 
 import auth
 import db
 from routers import auth as rota_auth
-from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida
+from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida, Pagina
 
 app = FastAPI(title="Gestão de Alunos")
 
@@ -61,9 +61,15 @@ def criar_aluno(aluno: AlunoEntrada):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
 
 
-@app.get("/alunos", response_model=List[AlunoSaida], dependencies=professor)
-def listar_alunos(idade_minima: Optional[int] = None, media_minima: Optional[float] = None, q: Optional[str] = None):
-    return db.listar_alunos(idade_minima, media_minima, q)
+@app.get("/alunos", response_model=Pagina[AlunoSaida], dependencies=professor)
+def listar_alunos(
+    idade_minima: Optional[int] = None,
+    media_minima: Optional[float] = None,
+    q: Optional[str] = None,
+    pagina: int = Query(1, ge=1),
+    tamanho: int = Query(10, ge=1, le=100),
+):
+    return db.listar_alunos(idade_minima, media_minima, q, pagina, tamanho)
 
 
 @app.get("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=[Depends(auth.pode_ver_aluno)])
@@ -100,9 +106,16 @@ def criar_disciplina(disciplina: DisciplinaEntrada):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
 
 
-@app.get("/disciplinas", response_model=List[DisciplinaSaida], dependencies=[Depends(auth.usuario_atual)])
-def listar_disciplinas():
-    return db.listar_disciplinas()
+@app.get("/disciplinas", response_model=Pagina[DisciplinaSaida], dependencies=[Depends(auth.usuario_atual)])
+def listar_disciplinas(q: Optional[str] = None, pagina: int = Query(1, ge=1), tamanho: int = Query(10, ge=1, le=100)):
+    return db.listar_disciplinas(q, pagina, tamanho)
+
+
+@app.get("/disciplinas/{disciplina_id}/alunos", response_model=List[AlunoSaida], dependencies=professor)
+def alunos_da_disciplina(disciplina_id: int):
+    if db.buscar_disciplina(disciplina_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    return db.alunos_da_disciplina(disciplina_id)
 
 
 @app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)

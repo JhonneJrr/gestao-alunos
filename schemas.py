@@ -13,7 +13,7 @@ Boas práticas que você deve aplicar:
   - Campos sensíveis (ex.: senha) podem entrar, mas NUNCA sair.
 """
 
-from typing import Literal, Optional
+from typing import Generic, List, Literal, Optional, TypeVar
 from pydantic import BaseModel, Field
 
 
@@ -85,3 +85,13 @@ class UsuarioSaida(BaseModel):
     email: str
     perfil: str
     aluno_id: Optional[int]
+
+
+T = TypeVar("T")
+
+
+class Pagina(BaseModel, Generic[T]):
+    itens: List[T]
+    total: int
+    pagina: int
+    tamanho: int

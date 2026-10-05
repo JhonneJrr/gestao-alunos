@@ -81,6 +81,17 @@ def executar_retornando(sql, valores=()):
         conexao.close()
 
 
+def listar_paginado(tabela, condicoes, valores, ordem, pagina, tamanho):
+    # tabela e ordem sao constantes internas (nunca vem do cliente)
+    onde = (" WHERE " + " AND ".join(condicoes)) if condicoes else ""
+    total = consultar(f"SELECT COUNT(*) AS n FROM {tabela}{onde}", tuple(valores), um=True)["n"]
+    itens = consultar(
+        f"SELECT * FROM {tabela}{onde} ORDER BY {ordem} LIMIT %s OFFSET %s",
+        tuple(valores) + (tamanho, (pagina - 1) * tamanho),
+    )
+    return {"itens": itens, "total": total, "pagina": pagina, "tamanho": tamanho}
+
+
 def criar_tabelas():
     conexao = conectar()
     cursor = conexao.cursor()
@@ -194,35 +205,19 @@ def inserir_aluno(nome, idade, matricula, media=0):
     return aluno
 
 
-def listar_alunos(idade_minima=None, media_minima=None, q=None):
-    conexao = conectar()
-    cursor = conexao.cursor()
-
+def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10):
     condicoes = []
     valores = []
-
     if idade_minima is not None:
         condicoes.append("idade >= %s")
         valores.append(idade_minima)
-
     if media_minima is not None:
         condicoes.append("media >= %s")
         valores.append(media_minima)
-
     if q is not None:
-        condicoes.append("nome ILIKE %s")
-        valores.append(f"%{q}%")
-
-    sql = "SELECT * FROM alunos"
-    if condicoes:
-        sql += " WHERE " + " AND ".join(condicoes)
-    sql += " ORDER BY id"
-
-    cursor.execute(sql, valores)
-    alunos = cursor.fetchall()
-    cursor.close()
-    conexao.close()
-    return alunos
+        condicoes.append("(nome ILIKE %s OR matricula ILIKE %s)")
+        valores += [f"%{q}%", f"%{q}%"]
+    return listar_paginado("alunos", condicoes, valores, "id", pagina, tamanho)
 
 
 def buscar_aluno(aluno_id):
@@ -287,14 +282,13 @@ def inserir_disciplina(nome, carga_horaria):
     return disciplina
 
 
-def listar_disciplinas():
-    conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute("SELECT * FROM disciplinas ORDER BY id")
-    disciplinas = cursor.fetchall()
-    cursor.close()
-    conexao.close()
-    return disciplinas
+def listar_disciplinas(q=None, pagina=1, tamanho=10):
+    condicoes = []
+    valores = []
+    if q is not None:
+        condicoes.append("nome ILIKE %s")
+        valores.append(f"%{q}%")
+    return listar_paginado("disciplinas", condicoes, valores, "id", pagina, tamanho)
 
 
 def buscar_disciplina(disciplina_id):
@@ -336,6 +330,18 @@ def matricular(aluno_id, disciplina_id):
     conexao.commit()
     cursor.close()
     conexao.close()
+
+
+def alunos_da_disciplina(disciplina_id):
+    return consultar(
+        """
+        SELECT alunos.* FROM alunos
+        JOIN matriculas ON matriculas.aluno_id = alunos.id
+        WHERE matriculas.disciplina_id = %s
+        ORDER BY alunos.id
+        """,
+        (disciplina_id,),
+    )
 
 
 def disciplinas_do_aluno(aluno_id):
