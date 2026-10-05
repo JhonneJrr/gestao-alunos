@@ -303,13 +303,18 @@ def buscar_disciplina(disciplina_id):
 
 def excluir_disciplina(disciplina_id):
     conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute("DELETE FROM disciplinas WHERE id = %s", (disciplina_id,))
-    excluido = cursor.rowcount > 0
-    conexao.commit()
-    cursor.close()
-    conexao.close()
-    return excluido
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT aluno_id FROM matriculas WHERE disciplina_id = %s", (disciplina_id,))
+        alunos = [linha["aluno_id"] for linha in cursor.fetchall()]
+        cursor.execute("DELETE FROM disciplinas WHERE id = %s", (disciplina_id,))
+        excluido = cursor.rowcount > 0
+        for aluno_id in alunos:
+            _recalcular_media(cursor, aluno_id)
+        conexao.commit()
+        return excluido
+    finally:
+        conexao.close()
 
 
 # --------------------------------------------------------------------------
@@ -430,14 +435,39 @@ def aluno_matriculado(aluno_id, disciplina_id):
     return linha is not None
 
 
-def lancar_nota(avaliacao_id, aluno_id, valor):
-    executar(
+def _recalcular_media(cursor, aluno_id):
+    # media do aluno = media simples das medias ponderadas de cada disciplina com nota
+    cursor.execute(
         """
-        INSERT INTO notas (avaliacao_id, aluno_id, valor) VALUES (%s, %s, %s)
-        ON CONFLICT (avaliacao_id, aluno_id) DO UPDATE SET valor = EXCLUDED.valor
+        UPDATE alunos SET media = COALESCE((
+            SELECT AVG(media_disciplina) FROM (
+                SELECT SUM(n.valor * a.peso)::float / SUM(a.peso) AS media_disciplina
+                FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                WHERE n.aluno_id = %s
+                GROUP BY a.disciplina_id
+            ) por_disciplina
+        ), 0)
+        WHERE id = %s
         """,
-        (avaliacao_id, aluno_id, valor),
+        (aluno_id, aluno_id),
     )
+
+
+def lancar_nota(avaliacao_id, aluno_id, valor):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            """
+            INSERT INTO notas (avaliacao_id, aluno_id, valor) VALUES (%s, %s, %s)
+            ON CONFLICT (avaliacao_id, aluno_id) DO UPDATE SET valor = EXCLUDED.valor
+            """,
+            (avaliacao_id, aluno_id, valor),
+        )
+        _recalcular_media(cursor, aluno_id)
+        conexao.commit()
+    finally:
+        conexao.close()
 
 
 def avaliacao_tem_notas(avaliacao_id):
