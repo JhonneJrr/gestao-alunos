@@ -13,3 +13,4 @@ def test_seed_cria_dados_navegaveis(cliente):
     headers_ana = {"Authorization": f"Bearer {ana['access_token']}"}
     assert cliente.get(f"/alunos/{ana['aluno_id']}/boletim", headers=headers_ana).json()
     assert cliente.get("/avisos", headers=headers_ana).json()["total"] >= 2
+    assert cliente.get(f"/alunos/{ana['aluno_id']}", headers=prof).json()["media"] == 9

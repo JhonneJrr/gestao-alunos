@@ -113,3 +113,44 @@ def test_avaliacoes_pendentes(cliente, prof):
     pendentes = cliente.get("/avaliacoes/pendentes", headers=prof).json()
     assert [p["avaliacao"]["nome"] for p in pendentes] == ["P2"]
     assert pendentes[0]["disciplina"]["nome"] == "Python"
+
+
+def test_lancar_nota_atualiza_a_media_do_aluno(cliente, prof):
+    aluno, d = _cenario()
+    p1 = _avaliacao(cliente, prof, d, "P1", 40).json()
+    p2 = _avaliacao(cliente, prof, d, "P2", 60).json()
+    java = db.inserir_disciplina("Java", 30)
+    db.matricular(aluno["id"], java["id"])
+    j1 = _avaliacao(cliente, prof, java, "J1", 100).json()
+
+    def media():
+        return cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"]
+
+    def nota(avaliacao, valor):
+        cliente.put(f"/avaliacoes/{avaliacao['id']}/notas/{aluno['id']}", json={"valor": valor}, headers=prof)
+
+    assert media() == 0
+    nota(p1, 10)
+    assert media() == 10  # so Python, parcial: 10
+    nota(p2, 5)
+    assert media() == 7  # (10*40 + 5*60) / 100
+    nota(j1, 9)
+    assert media() == 8  # (7 + 9) / 2
+    acima = cliente.get("/alunos?media_minima=8", headers=prof).json()
+    abaixo = cliente.get("/alunos?media_minima=8.1", headers=prof).json()
+    assert acima["total"] == 1 and abaixo["total"] == 0
+
+
+def test_excluir_disciplina_recalcula_a_media(cliente, prof):
+    aluno, d = _cenario()
+    p1 = _avaliacao(cliente, prof, d, "P1", 100).json()
+    java = db.inserir_disciplina("Java", 30)
+    db.matricular(aluno["id"], java["id"])
+    j1 = _avaliacao(cliente, prof, java, "J1", 100).json()
+    cliente.put(f"/avaliacoes/{p1['id']}/notas/{aluno['id']}", json={"valor": 6}, headers=prof)
+    cliente.put(f"/avaliacoes/{j1['id']}/notas/{aluno['id']}", json={"valor": 10}, headers=prof)
+    assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 8
+    assert cliente.delete(f"/disciplinas/{java['id']}", headers=prof).status_code == 204
+    assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 6
+    assert cliente.delete(f"/disciplinas/{d['id']}", headers=prof).status_code == 204
+    assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 0
