@@ -15,7 +15,7 @@ Boas práticas que você deve aplicar:
 
 from datetime import date
 from typing import Generic, List, Literal, Optional, TypeVar
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # --------------------------------------------------------------------------
@@ -79,6 +79,13 @@ class UsuarioEntrada(BaseModel):
     senha: str = Field(min_length=6)
     perfil: Literal["professor", "aluno"]
     aluno_id: Optional[int] = None
+
+    @field_validator("senha")
+    @classmethod
+    def validar_senha(cls, senha):
+        if len(senha.encode("utf-8")) > 72:
+            raise ValueError("A senha não pode passar de 72 bytes em UTF-8")
+        return senha
 
 
 class UsuarioSaida(BaseModel):

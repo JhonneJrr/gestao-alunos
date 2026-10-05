@@ -18,6 +18,8 @@ def gerar_hash(senha):
 
 
 def senha_confere(senha, senha_hash):
+    if len(senha.encode()) > 72:
+        return False
     return bcrypt.checkpw(senha.encode(), senha_hash.encode())
 
 

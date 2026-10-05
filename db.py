@@ -393,17 +393,34 @@ def inserir_avaliacao(disciplina_id, nome, peso):
     )
 
 
+def inserir_avaliacao_se_couber(disciplina_id, nome, peso):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT id FROM disciplinas WHERE id=%s FOR UPDATE", (disciplina_id,))
+        if cursor.fetchone() is None:
+            return None
+        cursor.execute("SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,))
+        soma = int(cursor.fetchone()["soma"])
+        if soma + peso > 100:
+            return {"soma": soma}
+        cursor.execute(
+            "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING *",
+            (disciplina_id, nome, peso),
+        )
+        avaliacao = cursor.fetchone()
+        conexao.commit()
+        return {"avaliacao": avaliacao}
+    finally:
+        conexao.close()
+
+
 def listar_avaliacoes(disciplina_id):
     return consultar("SELECT * FROM avaliacoes WHERE disciplina_id = %s ORDER BY id", (disciplina_id,))
 
 
 def buscar_avaliacao(avaliacao_id):
     return consultar("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,), um=True)
-
-
-def soma_pesos(disciplina_id):
-    linha = consultar("SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,), um=True)
-    return int(linha["soma"])
 
 
 def aluno_matriculado(aluno_id, disciplina_id):
@@ -428,7 +445,10 @@ def avaliacao_tem_notas(avaliacao_id):
 
 
 def excluir_avaliacao(avaliacao_id):
-    return executar("DELETE FROM avaliacoes WHERE id = %s", (avaliacao_id,)) > 0
+    return executar(
+        "DELETE FROM avaliacoes WHERE id=%s AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id=%s)",
+        (avaliacao_id, avaliacao_id),
+    )
 
 
 def linhas_boletim(aluno_id):

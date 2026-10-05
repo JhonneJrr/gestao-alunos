@@ -27,7 +27,7 @@ def test_soma_de_pesos_aceita_100_e_recusa_101(cliente, prof):
     assert _avaliacao(cliente, prof, d, "P1", 60).status_code == 201
     assert _avaliacao(cliente, prof, d, "P2", 40).status_code == 201  # soma exata = 100
     r = _avaliacao(cliente, prof, d, "P3", 1)
-    assert r.status_code == 409 and "100" in r.json()["detail"]
+    assert r.status_code == 409 and r.json()["detail"] == "A soma dos pesos não pode passar de 100 (já soma 100)"
 
 
 def test_lancar_nota_atualiza_sem_duplicar(cliente, prof):

@@ -31,6 +31,23 @@ def test_login_senha_errada_e_email_inexistente_401(cliente):
     assert cliente.post("/auth/login", json={"email": "prof@escola.com", "senha": "senha123"}).status_code == 200
 
 
+def test_login_senha_72_bytes_ok_e_73_bytes_401(cliente, prof):
+    email = "limite@escola.com"
+    senha = "a" * 72
+    corpo = {"email": email, "senha": senha, "perfil": "professor"}
+    assert cliente.post("/usuarios", json=corpo, headers=prof).status_code == 201
+    assert cliente.post("/auth/login", json={"email": email, "senha": senha}).status_code == 200
+    assert cliente.post("/auth/login", json={"email": email, "senha": senha + "a"}).status_code == 401
+
+
+def test_criar_usuario_senha_utf8_74_bytes_422_e_72_bytes_ok(cliente, prof):
+    corpo = {"email": "utf8@escola.com", "senha": "á" * 37, "perfil": "professor"}
+    assert cliente.post("/usuarios", json=corpo, headers=prof).status_code == 422
+    corpo["senha"] = "á" * 36
+    assert cliente.post("/usuarios", json=corpo, headers=prof).status_code == 201
+    assert cliente.post("/auth/login", json={"email": corpo["email"], "senha": corpo["senha"]}).status_code == 200
+
+
 def test_sem_token_401_e_com_token_200(cliente, prof):
     for rota in ["/alunos", "/disciplinas", "/auth/me"]:
         assert cliente.get(rota).status_code == 401

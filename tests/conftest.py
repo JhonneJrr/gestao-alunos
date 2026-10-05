@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlparse
 
 import pytest
 from dotenv import load_dotenv
@@ -8,7 +9,11 @@ load_dotenv()
 URL_TESTE = os.getenv("TEST_DATABASE_URL")
 if not URL_TESTE:
     pytest.exit("Defina TEST_DATABASE_URL no .env (banco de TESTE: as tabelas sao apagadas a cada teste)", returncode=2)
-if URL_TESTE == os.getenv("DATABASE_URL"):
+url_teste = urlparse(URL_TESTE)
+url_principal = urlparse(os.getenv("DATABASE_URL", ""))
+if (url_teste.hostname, url_teste.port or 5432, url_teste.path.lstrip("/")) == (
+    url_principal.hostname, url_principal.port or 5432, url_principal.path.lstrip("/"),
+):
     pytest.exit("TEST_DATABASE_URL nao pode ser igual a DATABASE_URL", returncode=2)
 
 # precisa vir ANTES de importar db/main: eles leem estas variaveis

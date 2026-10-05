@@ -22,15 +22,16 @@ def _nao_encontrado(texto):
     status_code=status.HTTP_201_CREATED, dependencies=professor,
 )
 def criar_avaliacao(disciplina_id: int, dados: AvaliacaoEntrada):
-    if db.buscar_disciplina(disciplina_id) is None:
+    resultado = db.inserir_avaliacao_se_couber(disciplina_id, dados.nome, dados.peso)
+    if resultado is None:
         raise _nao_encontrado("Disciplina não encontrada")
-    soma = db.soma_pesos(disciplina_id)
-    if soma + dados.peso > 100:
+    if "soma" in resultado:
+        soma = resultado["soma"]
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A soma dos pesos não pode passar de 100 (já soma {soma})",
         )
-    return db.inserir_avaliacao(disciplina_id, dados.nome, dados.peso)
+    return resultado["avaliacao"]
 
 
 @router.get(
@@ -45,14 +46,13 @@ def listar_avaliacoes(disciplina_id: int):
 
 @router.delete("/avaliacoes/{avaliacao_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_avaliacao(avaliacao_id: int):
-    if db.buscar_avaliacao(avaliacao_id) is None:
-        raise _nao_encontrado("Avaliação não encontrada")
-    if db.avaliacao_tem_notas(avaliacao_id):
+    if db.excluir_avaliacao(avaliacao_id) == 0:
+        if db.buscar_avaliacao(avaliacao_id) is None:
+            raise _nao_encontrado("Avaliação não encontrada")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Não é possível excluir: já existem notas lançadas nessa avaliação",
         )
-    db.excluir_avaliacao(avaliacao_id)
 
 
 @router.put("/avaliacoes/{avaliacao_id}/notas/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
