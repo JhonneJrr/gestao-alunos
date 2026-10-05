@@ -36,3 +36,13 @@ def test_montar_boletim_parcial_e_disciplina_sem_avaliacao():
     py, java = regras.montar_boletim(linhas)
     assert py["media"] == 10 and py["parcial"] is True and len(py["notas"]) == 2
     assert java["media"] is None and java["parcial"] is False and java["notas"] == []
+
+
+def test_resumo_e_dashboard():
+    assert regras.resumo([], []) == {"media_geral": None, "frequencia_geral": None, "aprovado": None}
+    assert regras.resumo([8, 6], [100, None, 50]) == {"media_geral": 7, "frequencia_geral": 75, "aprovado": True}
+    alunos = [{"id": 1, "nome": "Ana"}, {"id": 2, "nome": "Bia"}, {"id": 3, "nome": "Cai"}]
+    d = regras.montar_dashboard(alunos, {1: [9], 2: [4]}, {1: [100], 2: [100]})
+    assert d["total_alunos"] == 3 and d["media_turma"] == 6.5 and d["frequencia_media"] == 100
+    assert [r["nome"] for r in d["ranking"]] == ["Ana", "Bia"]
+    assert [r["nome"] for r in d["alunos_em_risco"]] == ["Bia"]

@@ -172,3 +172,29 @@ class AvisoEntrada(BaseModel):
 
 class AvisoSaida(AvisoEntrada):
     id: int
+
+
+# --------------------------------------------------------------------------
+# SITUACAO E DASHBOARD
+# --------------------------------------------------------------------------
+
+class SituacaoSaida(BaseModel):
+    media_geral: Optional[float]
+    frequencia_geral: Optional[float]
+    aprovado: Optional[bool]
+
+
+class ResumoAluno(BaseModel):
+    id: int
+    nome: str
+    media_geral: Optional[float]
+    frequencia_geral: Optional[float]
+
+
+class DashboardSaida(BaseModel):
+    total_alunos: int
+    total_disciplinas: int
+    media_turma: Optional[float]
+    frequencia_media: Optional[float]
+    alunos_em_risco: List[ResumoAluno]
+    ranking: List[ResumoAluno]

@@ -46,3 +46,29 @@ def montar_boletim(linhas):
         materia["media"] = media_ponderada(lancadas)
         materia["parcial"] = 0 < len(lancadas) < len(materia["notas"])
     return list(materias.values())
+
+
+def resumo(medias, percentuais):
+    media_geral = media_simples(medias)
+    frequencia_geral = media_simples(percentuais)
+    return {
+        "media_geral": media_geral,
+        "frequencia_geral": frequencia_geral,
+        "aprovado": aprovado(media_geral, frequencia_geral),
+    }
+
+
+def montar_dashboard(alunos, medias_por_aluno, percentuais_por_aluno):
+    resumos = []
+    for aluno in alunos:
+        r = resumo(medias_por_aluno.get(aluno["id"], []), percentuais_por_aluno.get(aluno["id"], []))
+        resumos.append({"id": aluno["id"], "nome": aluno["nome"], **r})
+
+    com_media = [r for r in resumos if r["media_geral"] is not None]
+    return {
+        "total_alunos": len(alunos),
+        "media_turma": media_simples([r["media_geral"] for r in resumos]),
+        "frequencia_media": media_simples([r["frequencia_geral"] for r in resumos]),
+        "alunos_em_risco": [r for r in resumos if r["aprovado"] is False],
+        "ranking": sorted(com_media, key=lambda r: r["media_geral"], reverse=True)[:5],
+    }

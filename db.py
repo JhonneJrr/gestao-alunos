@@ -557,3 +557,47 @@ def listar_avisos(q=None, pagina=1, tamanho=10):
 
 def excluir_aviso(aviso_id):
     return executar("DELETE FROM avisos WHERE id = %s", (aviso_id,)) > 0
+
+
+# --------------------------------------------------------------------------
+# DASHBOARD (consultas em bloco, 1 por assunto, sem N+1)
+# --------------------------------------------------------------------------
+
+def todos_alunos_resumo():
+    return consultar("SELECT id, nome FROM alunos ORDER BY id")
+
+
+def contar_disciplinas():
+    return consultar("SELECT COUNT(*) AS n FROM disciplinas", um=True)["n"]
+
+
+def medias_por_aluno():
+    linhas = consultar(
+        """
+        SELECT n.aluno_id, SUM(n.valor * a.peso)::float / SUM(a.peso) AS media
+        FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+        GROUP BY n.aluno_id, a.disciplina_id
+        """
+    )
+    resultado = {}
+    for linha in linhas:
+        resultado.setdefault(linha["aluno_id"], []).append(linha["media"])
+    return resultado
+
+
+def percentuais_por_aluno():
+    import regras  # aqui para nao criar dependencia circular no topo
+
+    linhas = consultar(
+        """
+        SELECT m.aluno_id,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                 WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
+        FROM matriculas m
+        """
+    )
+    resultado = {}
+    for linha in linhas:
+        resultado.setdefault(linha["aluno_id"], []).append(regras.percentual(linha["presentes"], linha["aulas"]))
+    return resultado
