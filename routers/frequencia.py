@@ -1,0 +1,61 @@
+from datetime import date
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from psycopg2.errors import ForeignKeyViolation
+
+import auth
+import db
+import regras
+from schemas import AlunoComFrequencia, AulaSaida, ChamadaEntrada, FrequenciaDaMateria, PresencaItem
+
+router = APIRouter(tags=["frequencia"])
+professor = [Depends(auth.exige_professor)]
+
+
+def _exige_disciplina(disciplina_id):
+    if db.buscar_disciplina(disciplina_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+
+
+@router.put("/disciplinas/{disciplina_id}/chamada", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
+def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada):
+    _exige_disciplina(disciplina_id)
+    try:
+        db.registrar_chamada(disciplina_id, dados.data, [p.model_dump() for p in dados.presencas])
+    except ForeignKeyViolation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
+
+
+@router.get("/disciplinas/{disciplina_id}/chamada", response_model=List[PresencaItem], dependencies=professor)
+def chamada_do_dia(disciplina_id: int, data: date):
+    _exige_disciplina(disciplina_id)
+    return db.presencas_do_dia(disciplina_id, data)
+
+
+@router.get("/disciplinas/{disciplina_id}/aulas", response_model=List[AulaSaida], dependencies=professor)
+def aulas_da_disciplina(disciplina_id: int):
+    _exige_disciplina(disciplina_id)
+    return db.listar_aulas(disciplina_id)
+
+
+@router.get("/disciplinas/{disciplina_id}/frequencia", response_model=List[AlunoComFrequencia], dependencies=professor)
+def frequencia_da_turma(disciplina_id: int):
+    _exige_disciplina(disciplina_id)
+    turma = []
+    for linha in db.frequencia_da_turma(disciplina_id):
+        turma.append({**linha, "percentual": regras.percentual(linha["presentes"], linha["aulas"])})
+    return turma
+
+
+@router.get("/alunos/{aluno_id}/frequencia", response_model=List[FrequenciaDaMateria], dependencies=[Depends(auth.pode_ver_aluno)])
+def frequencia_do_aluno(aluno_id: int):
+    if db.buscar_aluno(aluno_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
+    return [
+        {
+            "disciplina": {"id": l["d_id"], "nome": l["d_nome"], "carga_horaria": l["carga_horaria"]},
+            "percentual": regras.percentual(l["presentes"], l["aulas"]),
+        }
+        for l in db.linhas_frequencia_aluno(aluno_id)
+    ]

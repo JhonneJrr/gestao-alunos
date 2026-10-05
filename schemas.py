@@ -13,6 +13,7 @@ Boas práticas que você deve aplicar:
   - Campos sensíveis (ex.: senha) podem entrar, mas NUNCA sair.
 """
 
+from datetime import date
 from typing import Generic, List, Literal, Optional, TypeVar
 from pydantic import BaseModel, Field
 
@@ -132,3 +133,32 @@ class BoletimDaMateria(BaseModel):
 class AvaliacaoPendente(BaseModel):
     disciplina: DisciplinaSaida
     avaliacao: AvaliacaoSaida
+
+
+# --------------------------------------------------------------------------
+# FREQUENCIA
+# --------------------------------------------------------------------------
+
+class PresencaItem(BaseModel):
+    aluno_id: int
+    presente: bool
+
+
+class ChamadaEntrada(BaseModel):
+    data: date
+    presencas: List[PresencaItem]
+
+
+class AulaSaida(BaseModel):
+    id: int
+    disciplina_id: int
+    data: date
+
+
+class FrequenciaDaMateria(BaseModel):
+    disciplina: DisciplinaSaida
+    percentual: Optional[float]
+
+
+class AlunoComFrequencia(AlunoSaida):
+    percentual: Optional[float]

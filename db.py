@@ -457,3 +457,79 @@ def avaliacoes_pendentes():
         ORDER BY d.id, a.id
         """
     )
+
+
+# --------------------------------------------------------------------------
+# FREQUENCIA (aulas e presencas)
+# --------------------------------------------------------------------------
+
+def registrar_chamada(disciplina_id, data, presencas):
+    # uma transacao so: se algum aluno nao existir, nada e gravado
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) ON CONFLICT (disciplina_id, data) DO NOTHING",
+            (disciplina_id, data),
+        )
+        cursor.execute("SELECT id FROM aulas WHERE disciplina_id = %s AND data = %s", (disciplina_id, data))
+        aula_id = cursor.fetchone()["id"]
+        for item in presencas:
+            cursor.execute(
+                """
+                INSERT INTO presencas (aula_id, aluno_id, presente) VALUES (%s, %s, %s)
+                ON CONFLICT (aula_id, aluno_id) DO UPDATE SET presente = EXCLUDED.presente
+                """,
+                (aula_id, item["aluno_id"], item["presente"]),
+            )
+        conexao.commit()
+    finally:
+        conexao.close()
+
+
+def listar_aulas(disciplina_id):
+    return consultar("SELECT * FROM aulas WHERE disciplina_id = %s ORDER BY data", (disciplina_id,))
+
+
+def presencas_do_dia(disciplina_id, data):
+    return consultar(
+        """
+        SELECT p.aluno_id, p.presente FROM presencas p
+        JOIN aulas a ON a.id = p.aula_id
+        WHERE a.disciplina_id = %s AND a.data = %s
+        ORDER BY p.aluno_id
+        """,
+        (disciplina_id, data),
+    )
+
+
+def frequencia_da_turma(disciplina_id):
+    return consultar(
+        """
+        SELECT al.*,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                 WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = al.id AND p.presente) AS presentes
+        FROM matriculas m
+        JOIN alunos al ON al.id = m.aluno_id
+        WHERE m.disciplina_id = %s
+        ORDER BY al.id
+        """,
+        (disciplina_id,),
+    )
+
+
+def linhas_frequencia_aluno(aluno_id):
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                 WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
+        FROM matriculas m
+        JOIN disciplinas d ON d.id = m.disciplina_id
+        WHERE m.aluno_id = %s
+        ORDER BY d.id
+        """,
+        (aluno_id,),
+    )
