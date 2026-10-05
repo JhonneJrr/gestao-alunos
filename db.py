@@ -37,7 +37,59 @@ CONFIG = {
 
 
 def conectar():
+    # Nuvem (Neon/Render) entrega uma URL pronta; local usa o CONFIG de cima
+    url = os.getenv("DATABASE_URL")
+    if url:
+        return psycopg2.connect(url, cursor_factory=RealDictCursor)
     return psycopg2.connect(cursor_factory=RealDictCursor, **CONFIG)
+
+
+# --------------------------------------------------------------------------
+# HELPERS — abrem, executam e fecham a conexao (usados pelas funcoes novas)
+# --------------------------------------------------------------------------
+
+def consultar(sql, valores=(), um=False):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(sql, valores)
+        return cursor.fetchone() if um else cursor.fetchall()
+    finally:
+        conexao.close()
+
+
+def executar(sql, valores=()):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(sql, valores)
+        conexao.commit()
+        return cursor.rowcount
+    finally:
+        conexao.close()
+
+
+def executar_retornando(sql, valores=()):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(sql, valores)
+        linha = cursor.fetchone()
+        conexao.commit()
+        return linha
+    finally:
+        conexao.close()
+
+
+def listar_paginado(tabela, condicoes, valores, ordem, pagina, tamanho):
+    # tabela e ordem sao constantes internas (nunca vem do cliente)
+    onde = (" WHERE " + " AND ".join(condicoes)) if condicoes else ""
+    total = consultar(f"SELECT COUNT(*) AS n FROM {tabela}{onde}", tuple(valores), um=True)["n"]
+    itens = consultar(
+        f"SELECT * FROM {tabela}{onde} ORDER BY {ordem} LIMIT %s OFFSET %s",
+        tuple(valores) + (tamanho, (pagina - 1) * tamanho),
+    )
+    return {"itens": itens, "total": total, "pagina": pagina, "tamanho": tamanho}
 
 
 def criar_tabelas():
@@ -71,6 +123,61 @@ def criar_tabelas():
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS usuarios (
+            id         SERIAL PRIMARY KEY,
+            email      VARCHAR(120) UNIQUE NOT NULL,
+            senha_hash TEXT NOT NULL,
+            perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('professor', 'aluno')),
+            aluno_id   INTEGER UNIQUE REFERENCES alunos(id) ON DELETE CASCADE
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS avaliacoes (
+            id            SERIAL PRIMARY KEY,
+            disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+            nome          VARCHAR(100) NOT NULL,
+            peso          INTEGER NOT NULL CHECK (peso > 0 AND peso <= 100)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS notas (
+            avaliacao_id INTEGER REFERENCES avaliacoes(id) ON DELETE CASCADE,
+            aluno_id     INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+            valor        NUMERIC(4,2) NOT NULL CHECK (valor >= 0 AND valor <= 10),
+            PRIMARY KEY (avaliacao_id, aluno_id)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS aulas (
+            id            SERIAL PRIMARY KEY,
+            disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+            data          DATE NOT NULL,
+            UNIQUE (disciplina_id, data)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS presencas (
+            aula_id  INTEGER REFERENCES aulas(id) ON DELETE CASCADE,
+            aluno_id INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+            presente BOOLEAN NOT NULL,
+            PRIMARY KEY (aula_id, aluno_id)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS avisos (
+            id       SERIAL PRIMARY KEY,
+            titulo   VARCHAR(100) NOT NULL,
+            mensagem TEXT NOT NULL,
+            data     DATE NOT NULL
+        )
+    """)
+
     conexao.commit()
     cursor.close()
     conexao.close()
@@ -98,35 +205,19 @@ def inserir_aluno(nome, idade, matricula, media=0):
     return aluno
 
 
-def listar_alunos(idade_minima=None, media_minima=None, q=None):
-    conexao = conectar()
-    cursor = conexao.cursor()
-
+def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10):
     condicoes = []
     valores = []
-
     if idade_minima is not None:
         condicoes.append("idade >= %s")
         valores.append(idade_minima)
-
     if media_minima is not None:
         condicoes.append("media >= %s")
         valores.append(media_minima)
-
     if q is not None:
-        condicoes.append("nome ILIKE %s")
-        valores.append(f"%{q}%")
-
-    sql = "SELECT * FROM alunos"
-    if condicoes:
-        sql += " WHERE " + " AND ".join(condicoes)
-    sql += " ORDER BY id"
-
-    cursor.execute(sql, valores)
-    alunos = cursor.fetchall()
-    cursor.close()
-    conexao.close()
-    return alunos
+        condicoes.append("(nome ILIKE %s OR matricula ILIKE %s)")
+        valores += [f"%{q}%", f"%{q}%"]
+    return listar_paginado("alunos", condicoes, valores, "id", pagina, tamanho)
 
 
 def buscar_aluno(aluno_id):
@@ -191,14 +282,13 @@ def inserir_disciplina(nome, carga_horaria):
     return disciplina
 
 
-def listar_disciplinas():
-    conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute("SELECT * FROM disciplinas ORDER BY id")
-    disciplinas = cursor.fetchall()
-    cursor.close()
-    conexao.close()
-    return disciplinas
+def listar_disciplinas(q=None, pagina=1, tamanho=10):
+    condicoes = []
+    valores = []
+    if q is not None:
+        condicoes.append("nome ILIKE %s")
+        valores.append(f"%{q}%")
+    return listar_paginado("disciplinas", condicoes, valores, "id", pagina, tamanho)
 
 
 def buscar_disciplina(disciplina_id):
@@ -242,6 +332,18 @@ def matricular(aluno_id, disciplina_id):
     conexao.close()
 
 
+def alunos_da_disciplina(disciplina_id):
+    return consultar(
+        """
+        SELECT alunos.* FROM alunos
+        JOIN matriculas ON matriculas.aluno_id = alunos.id
+        WHERE matriculas.disciplina_id = %s
+        ORDER BY alunos.id
+        """,
+        (disciplina_id,),
+    )
+
+
 def disciplinas_do_aluno(aluno_id):
     conexao = conectar()
     cursor = conexao.cursor()
@@ -259,3 +361,263 @@ def disciplinas_do_aluno(aluno_id):
     cursor.close()
     conexao.close()
     return disciplinas
+
+
+# --------------------------------------------------------------------------
+# USUARIOS (login)
+# --------------------------------------------------------------------------
+
+def inserir_usuario(email, senha_hash, perfil, aluno_id):
+    return executar_retornando(
+        "INSERT INTO usuarios (email, senha_hash, perfil, aluno_id) VALUES (%s, %s, %s, %s) RETURNING *",
+        (email.lower(), senha_hash, perfil, aluno_id),
+    )
+
+
+def buscar_usuario_por_email(email):
+    return consultar("SELECT * FROM usuarios WHERE email = %s", (email.lower(),), um=True)
+
+
+def buscar_usuario(usuario_id):
+    return consultar("SELECT * FROM usuarios WHERE id = %s", (usuario_id,), um=True)
+
+
+# --------------------------------------------------------------------------
+# AVALIACOES E NOTAS
+# --------------------------------------------------------------------------
+
+def inserir_avaliacao(disciplina_id, nome, peso):
+    return executar_retornando(
+        "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING *",
+        (disciplina_id, nome, peso),
+    )
+
+
+def inserir_avaliacao_se_couber(disciplina_id, nome, peso):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT id FROM disciplinas WHERE id=%s FOR UPDATE", (disciplina_id,))
+        if cursor.fetchone() is None:
+            return None
+        cursor.execute("SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,))
+        soma = int(cursor.fetchone()["soma"])
+        if soma + peso > 100:
+            return {"soma": soma}
+        cursor.execute(
+            "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING *",
+            (disciplina_id, nome, peso),
+        )
+        avaliacao = cursor.fetchone()
+        conexao.commit()
+        return {"avaliacao": avaliacao}
+    finally:
+        conexao.close()
+
+
+def listar_avaliacoes(disciplina_id):
+    return consultar("SELECT * FROM avaliacoes WHERE disciplina_id = %s ORDER BY id", (disciplina_id,))
+
+
+def buscar_avaliacao(avaliacao_id):
+    return consultar("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,), um=True)
+
+
+def aluno_matriculado(aluno_id, disciplina_id):
+    linha = consultar(
+        "SELECT 1 AS ok FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s", (aluno_id, disciplina_id), um=True
+    )
+    return linha is not None
+
+
+def lancar_nota(avaliacao_id, aluno_id, valor):
+    executar(
+        """
+        INSERT INTO notas (avaliacao_id, aluno_id, valor) VALUES (%s, %s, %s)
+        ON CONFLICT (avaliacao_id, aluno_id) DO UPDATE SET valor = EXCLUDED.valor
+        """,
+        (avaliacao_id, aluno_id, valor),
+    )
+
+
+def avaliacao_tem_notas(avaliacao_id):
+    return consultar("SELECT 1 AS ok FROM notas WHERE avaliacao_id = %s LIMIT 1", (avaliacao_id,), um=True) is not None
+
+
+def excluir_avaliacao(avaliacao_id):
+    return executar(
+        "DELETE FROM avaliacoes WHERE id=%s AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id=%s)",
+        (avaliacao_id, avaliacao_id),
+    )
+
+
+def linhas_boletim(aluno_id):
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
+               a.id AS a_id, a.nome AS a_nome, a.peso, n.valor::float AS valor
+        FROM matriculas m
+        JOIN disciplinas d ON d.id = m.disciplina_id
+        LEFT JOIN avaliacoes a ON a.disciplina_id = d.id
+        LEFT JOIN notas n ON n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id
+        WHERE m.aluno_id = %s
+        ORDER BY d.id, a.id
+        """,
+        (aluno_id,),
+    )
+
+
+def avaliacoes_pendentes():
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, a.id AS a_id, a.nome AS a_nome, a.peso
+        FROM avaliacoes a
+        JOIN disciplinas d ON d.id = a.disciplina_id
+        WHERE NOT EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
+        ORDER BY d.id, a.id
+        """
+    )
+
+
+# --------------------------------------------------------------------------
+# FREQUENCIA (aulas e presencas)
+# --------------------------------------------------------------------------
+
+def registrar_chamada(disciplina_id, data, presencas):
+    # uma transacao so: se algum aluno nao existir, nada e gravado
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) ON CONFLICT (disciplina_id, data) DO NOTHING",
+            (disciplina_id, data),
+        )
+        cursor.execute("SELECT id FROM aulas WHERE disciplina_id = %s AND data = %s", (disciplina_id, data))
+        aula_id = cursor.fetchone()["id"]
+        for item in presencas:
+            cursor.execute(
+                """
+                INSERT INTO presencas (aula_id, aluno_id, presente) VALUES (%s, %s, %s)
+                ON CONFLICT (aula_id, aluno_id) DO UPDATE SET presente = EXCLUDED.presente
+                """,
+                (aula_id, item["aluno_id"], item["presente"]),
+            )
+        conexao.commit()
+    finally:
+        conexao.close()
+
+
+def listar_aulas(disciplina_id):
+    return consultar("SELECT * FROM aulas WHERE disciplina_id = %s ORDER BY data", (disciplina_id,))
+
+
+def presencas_do_dia(disciplina_id, data):
+    return consultar(
+        """
+        SELECT p.aluno_id, p.presente FROM presencas p
+        JOIN aulas a ON a.id = p.aula_id
+        WHERE a.disciplina_id = %s AND a.data = %s
+        ORDER BY p.aluno_id
+        """,
+        (disciplina_id, data),
+    )
+
+
+def frequencia_da_turma(disciplina_id):
+    return consultar(
+        """
+        SELECT al.*,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                 WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = al.id AND p.presente) AS presentes
+        FROM matriculas m
+        JOIN alunos al ON al.id = m.aluno_id
+        WHERE m.disciplina_id = %s
+        ORDER BY al.id
+        """,
+        (disciplina_id,),
+    )
+
+
+def linhas_frequencia_aluno(aluno_id):
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                 WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
+        FROM matriculas m
+        JOIN disciplinas d ON d.id = m.disciplina_id
+        WHERE m.aluno_id = %s
+        ORDER BY d.id
+        """,
+        (aluno_id,),
+    )
+
+
+# --------------------------------------------------------------------------
+# AVISOS
+# --------------------------------------------------------------------------
+
+def inserir_aviso(titulo, mensagem, data):
+    return executar_retornando(
+        "INSERT INTO avisos (titulo, mensagem, data) VALUES (%s, %s, %s) RETURNING *",
+        (titulo, mensagem, data),
+    )
+
+
+def listar_avisos(q=None, pagina=1, tamanho=10):
+    condicoes = []
+    valores = []
+    if q is not None:
+        condicoes.append("titulo ILIKE %s")
+        valores.append(f"%{q}%")
+    return listar_paginado("avisos", condicoes, valores, "data DESC, id DESC", pagina, tamanho)
+
+
+def excluir_aviso(aviso_id):
+    return executar("DELETE FROM avisos WHERE id = %s", (aviso_id,)) > 0
+
+
+# --------------------------------------------------------------------------
+# DASHBOARD (consultas em bloco, 1 por assunto, sem N+1)
+# --------------------------------------------------------------------------
+
+def todos_alunos_resumo():
+    return consultar("SELECT id, nome FROM alunos ORDER BY id")
+
+
+def contar_disciplinas():
+    return consultar("SELECT COUNT(*) AS n FROM disciplinas", um=True)["n"]
+
+
+def medias_por_aluno():
+    linhas = consultar(
+        """
+        SELECT n.aluno_id, SUM(n.valor * a.peso)::float / SUM(a.peso) AS media
+        FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+        GROUP BY n.aluno_id, a.disciplina_id
+        """
+    )
+    resultado = {}
+    for linha in linhas:
+        resultado.setdefault(linha["aluno_id"], []).append(linha["media"])
+    return resultado
+
+
+def percentuais_por_aluno():
+    import regras  # aqui para nao criar dependencia circular no topo
+
+    linhas = consultar(
+        """
+        SELECT m.aluno_id,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                 WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
+        FROM matriculas m
+        """
+    )
+    resultado = {}
+    for linha in linhas:
+        resultado.setdefault(linha["aluno_id"], []).append(regras.percentual(linha["presentes"], linha["aulas"]))
+    return resultado

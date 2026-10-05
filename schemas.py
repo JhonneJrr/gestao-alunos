@@ -13,8 +13,9 @@ Boas práticas que você deve aplicar:
   - Campos sensíveis (ex.: senha) podem entrar, mas NUNCA sair.
 """
 
-from typing import Optional
-from pydantic import BaseModel, Field
+from datetime import date
+from typing import Generic, List, Literal, Optional, TypeVar
+from pydantic import BaseModel, Field, field_validator
 
 
 # --------------------------------------------------------------------------
@@ -55,3 +56,152 @@ class DisciplinaSaida(BaseModel):
     id: int
     nome: str
     carga_horaria: int
+
+
+# --------------------------------------------------------------------------
+# AUTH
+# --------------------------------------------------------------------------
+
+class LoginEntrada(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    senha: str = Field(min_length=1)
+
+
+class TokenSaida(BaseModel):
+    access_token: str
+    token_type: str
+    perfil: str
+    aluno_id: Optional[int]
+
+
+class UsuarioEntrada(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    senha: str = Field(min_length=6)
+    perfil: Literal["professor", "aluno"]
+    aluno_id: Optional[int] = None
+
+    @field_validator("senha")
+    @classmethod
+    def validar_senha(cls, senha):
+        if len(senha.encode("utf-8")) > 72:
+            raise ValueError("A senha não pode passar de 72 bytes em UTF-8")
+        return senha
+
+
+class UsuarioSaida(BaseModel):
+    id: int
+    email: str
+    perfil: str
+    aluno_id: Optional[int]
+
+
+T = TypeVar("T")
+
+
+class Pagina(BaseModel, Generic[T]):
+    itens: List[T]
+    total: int
+    pagina: int
+    tamanho: int
+
+
+# --------------------------------------------------------------------------
+# AVALIACOES, NOTAS E BOLETIM
+# --------------------------------------------------------------------------
+
+class AvaliacaoEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=100)
+    peso: int = Field(gt=0, le=100)
+
+
+class AvaliacaoSaida(BaseModel):
+    id: int
+    disciplina_id: int
+    nome: str
+    peso: int
+
+
+class NotaEntrada(BaseModel):
+    valor: float = Field(ge=0, le=10)
+
+
+class NotaDaMateria(BaseModel):
+    avaliacao: AvaliacaoSaida
+    valor: Optional[float]
+
+
+class BoletimDaMateria(BaseModel):
+    disciplina: DisciplinaSaida
+    notas: List[NotaDaMateria]
+    media: Optional[float]
+    parcial: bool
+
+
+class AvaliacaoPendente(BaseModel):
+    disciplina: DisciplinaSaida
+    avaliacao: AvaliacaoSaida
+
+
+# --------------------------------------------------------------------------
+# FREQUENCIA
+# --------------------------------------------------------------------------
+
+class PresencaItem(BaseModel):
+    aluno_id: int
+    presente: bool
+
+
+class ChamadaEntrada(BaseModel):
+    data: date
+    presencas: List[PresencaItem]
+
+
+class AulaSaida(BaseModel):
+    id: int
+    disciplina_id: int
+    data: date
+
+
+class FrequenciaDaMateria(BaseModel):
+    disciplina: DisciplinaSaida
+    percentual: Optional[float]
+
+
+class AlunoComFrequencia(AlunoSaida):
+    percentual: Optional[float]
+
+
+class AvisoEntrada(BaseModel):
+    titulo: str = Field(min_length=1, max_length=100)
+    mensagem: str = Field(min_length=1)
+    data: date
+
+
+class AvisoSaida(AvisoEntrada):
+    id: int
+
+
+# --------------------------------------------------------------------------
+# SITUACAO E DASHBOARD
+# --------------------------------------------------------------------------
+
+class SituacaoSaida(BaseModel):
+    media_geral: Optional[float]
+    frequencia_geral: Optional[float]
+    aprovado: Optional[bool]
+
+
+class ResumoAluno(BaseModel):
+    id: int
+    nome: str
+    media_geral: Optional[float]
+    frequencia_geral: Optional[float]
+
+
+class DashboardSaida(BaseModel):
+    total_alunos: int
+    total_disciplinas: int
+    media_turma: Optional[float]
+    frequencia_media: Optional[float]
+    alunos_em_risco: List[ResumoAluno]
+    ranking: List[ResumoAluno]

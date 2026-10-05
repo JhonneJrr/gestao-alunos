@@ -1,0 +1,85 @@
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+
+import auth
+import db
+import regras
+from schemas import (
+    AvaliacaoEntrada, AvaliacaoPendente, AvaliacaoSaida, BoletimDaMateria, NotaEntrada,
+)
+
+router = APIRouter(tags=["notas"])
+professor = [Depends(auth.exige_professor)]
+
+
+def _nao_encontrado(texto):
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=texto)
+
+
+@router.post(
+    "/disciplinas/{disciplina_id}/avaliacoes", response_model=AvaliacaoSaida,
+    status_code=status.HTTP_201_CREATED, dependencies=professor,
+)
+def criar_avaliacao(disciplina_id: int, dados: AvaliacaoEntrada):
+    resultado = db.inserir_avaliacao_se_couber(disciplina_id, dados.nome, dados.peso)
+    if resultado is None:
+        raise _nao_encontrado("Disciplina não encontrada")
+    if "soma" in resultado:
+        soma = resultado["soma"]
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A soma dos pesos não pode passar de 100 (já soma {soma})",
+        )
+    return resultado["avaliacao"]
+
+
+@router.get(
+    "/disciplinas/{disciplina_id}/avaliacoes", response_model=List[AvaliacaoSaida],
+    dependencies=[Depends(auth.usuario_atual)],
+)
+def listar_avaliacoes(disciplina_id: int):
+    if db.buscar_disciplina(disciplina_id) is None:
+        raise _nao_encontrado("Disciplina não encontrada")
+    return db.listar_avaliacoes(disciplina_id)
+
+
+@router.delete("/avaliacoes/{avaliacao_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
+def excluir_avaliacao(avaliacao_id: int):
+    if db.excluir_avaliacao(avaliacao_id) == 0:
+        if db.buscar_avaliacao(avaliacao_id) is None:
+            raise _nao_encontrado("Avaliação não encontrada")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Não é possível excluir: já existem notas lançadas nessa avaliação",
+        )
+
+
+@router.put("/avaliacoes/{avaliacao_id}/notas/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
+def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada):
+    avaliacao = db.buscar_avaliacao(avaliacao_id)
+    if avaliacao is None:
+        raise _nao_encontrado("Avaliação não encontrada")
+    if db.buscar_aluno(aluno_id) is None:
+        raise _nao_encontrado("Aluno não encontrado")
+    if not db.aluno_matriculado(aluno_id, avaliacao["disciplina_id"]):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="O aluno não está matriculado nessa disciplina")
+    db.lancar_nota(avaliacao_id, aluno_id, dados.valor)
+
+
+@router.get("/alunos/{aluno_id}/boletim", response_model=List[BoletimDaMateria], dependencies=[Depends(auth.pode_ver_aluno)])
+def boletim(aluno_id: int):
+    if db.buscar_aluno(aluno_id) is None:
+        raise _nao_encontrado("Aluno não encontrado")
+    return regras.montar_boletim(db.linhas_boletim(aluno_id))
+
+
+@router.get("/avaliacoes/pendentes", response_model=List[AvaliacaoPendente], dependencies=professor)
+def avaliacoes_pendentes():
+    return [
+        {
+            "disciplina": {"id": l["d_id"], "nome": l["d_nome"], "carga_horaria": l["carga_horaria"]},
+            "avaliacao": {"id": l["a_id"], "disciplina_id": l["d_id"], "nome": l["a_nome"], "peso": l["peso"]},
+        }
+        for l in db.avaliacoes_pendentes()
+    ]

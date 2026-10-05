@@ -41,3 +41,46 @@ CREATE TABLE IF NOT EXISTS matriculas (
 --   FROM disciplinas d
 --   JOIN matriculas m ON m.disciplina_id = d.id
 --   WHERE m.aluno_id = 1;
+
+CREATE TABLE IF NOT EXISTS usuarios (
+    id         SERIAL PRIMARY KEY,
+    email      VARCHAR(120) UNIQUE NOT NULL,
+    senha_hash TEXT NOT NULL,
+    perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('professor', 'aluno')),
+    aluno_id   INTEGER UNIQUE REFERENCES alunos(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS avaliacoes (
+    id            SERIAL PRIMARY KEY,
+    disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+    nome          VARCHAR(100) NOT NULL,
+    peso          INTEGER NOT NULL CHECK (peso > 0 AND peso <= 100)
+);
+
+CREATE TABLE IF NOT EXISTS notas (
+    avaliacao_id INTEGER REFERENCES avaliacoes(id) ON DELETE CASCADE,
+    aluno_id     INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+    valor        NUMERIC(4,2) NOT NULL CHECK (valor >= 0 AND valor <= 10),
+    PRIMARY KEY (avaliacao_id, aluno_id)
+);
+
+CREATE TABLE IF NOT EXISTS aulas (
+    id            SERIAL PRIMARY KEY,
+    disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+    data          DATE NOT NULL,
+    UNIQUE (disciplina_id, data)
+);
+
+CREATE TABLE IF NOT EXISTS presencas (
+    aula_id  INTEGER REFERENCES aulas(id) ON DELETE CASCADE,
+    aluno_id INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+    presente BOOLEAN NOT NULL,
+    PRIMARY KEY (aula_id, aluno_id)
+);
+
+CREATE TABLE IF NOT EXISTS avisos (
+    id       SERIAL PRIMARY KEY,
+    titulo   VARCHAR(100) NOT NULL,
+    mensagem TEXT NOT NULL,
+    data     DATE NOT NULL
+);
