@@ -533,3 +533,27 @@ def linhas_frequencia_aluno(aluno_id):
         """,
         (aluno_id,),
     )
+
+
+# --------------------------------------------------------------------------
+# AVISOS
+# --------------------------------------------------------------------------
+
+def inserir_aviso(titulo, mensagem, data):
+    return executar_retornando(
+        "INSERT INTO avisos (titulo, mensagem, data) VALUES (%s, %s, %s) RETURNING *",
+        (titulo, mensagem, data),
+    )
+
+
+def listar_avisos(q=None, pagina=1, tamanho=10):
+    condicoes = []
+    valores = []
+    if q is not None:
+        condicoes.append("titulo ILIKE %s")
+        valores.append(f"%{q}%")
+    return listar_paginado("avisos", condicoes, valores, "data DESC, id DESC", pagina, tamanho)
+
+
+def excluir_aviso(aviso_id):
+    return executar("DELETE FROM avisos WHERE id = %s", (aviso_id,)) > 0

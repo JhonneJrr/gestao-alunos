@@ -162,3 +162,13 @@ class FrequenciaDaMateria(BaseModel):
 
 class AlunoComFrequencia(AlunoSaida):
     percentual: Optional[float]
+
+
+class AvisoEntrada(BaseModel):
+    titulo: str = Field(min_length=1, max_length=100)
+    mensagem: str = Field(min_length=1)
+    data: date
+
+
+class AvisoSaida(AvisoEntrada):
+    id: int
