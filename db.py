@@ -37,7 +37,48 @@ CONFIG = {
 
 
 def conectar():
+    # Nuvem (Neon/Render) entrega uma URL pronta; local usa o CONFIG de cima
+    url = os.getenv("DATABASE_URL")
+    if url:
+        return psycopg2.connect(url, cursor_factory=RealDictCursor)
     return psycopg2.connect(cursor_factory=RealDictCursor, **CONFIG)
+
+
+# --------------------------------------------------------------------------
+# HELPERS — abrem, executam e fecham a conexao (usados pelas funcoes novas)
+# --------------------------------------------------------------------------
+
+def consultar(sql, valores=(), um=False):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(sql, valores)
+        return cursor.fetchone() if um else cursor.fetchall()
+    finally:
+        conexao.close()
+
+
+def executar(sql, valores=()):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(sql, valores)
+        conexao.commit()
+        return cursor.rowcount
+    finally:
+        conexao.close()
+
+
+def executar_retornando(sql, valores=()):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(sql, valores)
+        linha = cursor.fetchone()
+        conexao.commit()
+        return linha
+    finally:
+        conexao.close()
 
 
 def criar_tabelas():
