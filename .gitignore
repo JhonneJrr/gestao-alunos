@@ -12,5 +12,7 @@ __pycache__/
 # Metadados do Windows/WSL
 *:Zone.Identifier
 
-# Documentacao (nao versionada)
+# Documentacao: ignora os .md soltos, mas versiona o README e a pasta docs
 *.md
+!README.md
+!docs/**
