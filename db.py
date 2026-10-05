@@ -380,3 +380,80 @@ def buscar_usuario_por_email(email):
 
 def buscar_usuario(usuario_id):
     return consultar("SELECT * FROM usuarios WHERE id = %s", (usuario_id,), um=True)
+
+
+# --------------------------------------------------------------------------
+# AVALIACOES E NOTAS
+# --------------------------------------------------------------------------
+
+def inserir_avaliacao(disciplina_id, nome, peso):
+    return executar_retornando(
+        "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING *",
+        (disciplina_id, nome, peso),
+    )
+
+
+def listar_avaliacoes(disciplina_id):
+    return consultar("SELECT * FROM avaliacoes WHERE disciplina_id = %s ORDER BY id", (disciplina_id,))
+
+
+def buscar_avaliacao(avaliacao_id):
+    return consultar("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,), um=True)
+
+
+def soma_pesos(disciplina_id):
+    linha = consultar("SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,), um=True)
+    return int(linha["soma"])
+
+
+def aluno_matriculado(aluno_id, disciplina_id):
+    linha = consultar(
+        "SELECT 1 AS ok FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s", (aluno_id, disciplina_id), um=True
+    )
+    return linha is not None
+
+
+def lancar_nota(avaliacao_id, aluno_id, valor):
+    executar(
+        """
+        INSERT INTO notas (avaliacao_id, aluno_id, valor) VALUES (%s, %s, %s)
+        ON CONFLICT (avaliacao_id, aluno_id) DO UPDATE SET valor = EXCLUDED.valor
+        """,
+        (avaliacao_id, aluno_id, valor),
+    )
+
+
+def avaliacao_tem_notas(avaliacao_id):
+    return consultar("SELECT 1 AS ok FROM notas WHERE avaliacao_id = %s LIMIT 1", (avaliacao_id,), um=True) is not None
+
+
+def excluir_avaliacao(avaliacao_id):
+    return executar("DELETE FROM avaliacoes WHERE id = %s", (avaliacao_id,)) > 0
+
+
+def linhas_boletim(aluno_id):
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
+               a.id AS a_id, a.nome AS a_nome, a.peso, n.valor::float AS valor
+        FROM matriculas m
+        JOIN disciplinas d ON d.id = m.disciplina_id
+        LEFT JOIN avaliacoes a ON a.disciplina_id = d.id
+        LEFT JOIN notas n ON n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id
+        WHERE m.aluno_id = %s
+        ORDER BY d.id, a.id
+        """,
+        (aluno_id,),
+    )
+
+
+def avaliacoes_pendentes():
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, a.id AS a_id, a.nome AS a_nome, a.peso
+        FROM avaliacoes a
+        JOIN disciplinas d ON d.id = a.disciplina_id
+        WHERE NOT EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
+        ORDER BY d.id, a.id
+        """
+    )

@@ -95,3 +95,40 @@ class Pagina(BaseModel, Generic[T]):
     total: int
     pagina: int
     tamanho: int
+
+
+# --------------------------------------------------------------------------
+# AVALIACOES, NOTAS E BOLETIM
+# --------------------------------------------------------------------------
+
+class AvaliacaoEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=100)
+    peso: int = Field(gt=0, le=100)
+
+
+class AvaliacaoSaida(BaseModel):
+    id: int
+    disciplina_id: int
+    nome: str
+    peso: int
+
+
+class NotaEntrada(BaseModel):
+    valor: float = Field(ge=0, le=10)
+
+
+class NotaDaMateria(BaseModel):
+    avaliacao: AvaliacaoSaida
+    valor: Optional[float]
+
+
+class BoletimDaMateria(BaseModel):
+    disciplina: DisciplinaSaida
+    notas: List[NotaDaMateria]
+    media: Optional[float]
+    parcial: bool
+
+
+class AvaliacaoPendente(BaseModel):
+    disciplina: DisciplinaSaida
+    avaliacao: AvaliacaoSaida

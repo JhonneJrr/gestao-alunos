@@ -24,7 +24,7 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
-from routers import auth as rota_auth
+from routers import auth as rota_auth, avaliacoes as rota_avaliacoes
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida, Pagina
 
 app = FastAPI(title="Gestão de Alunos")
@@ -37,6 +37,7 @@ app.add_middleware(
 )
 
 app.include_router(rota_auth.router)
+app.include_router(rota_avaliacoes.router)
 
 professor = [Depends(auth.exige_professor)]
 
