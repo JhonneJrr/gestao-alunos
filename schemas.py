@@ -13,7 +13,7 @@ Boas práticas que você deve aplicar:
   - Campos sensíveis (ex.: senha) podem entrar, mas NUNCA sair.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -55,3 +55,33 @@ class DisciplinaSaida(BaseModel):
     id: int
     nome: str
     carga_horaria: int
+
+
+# --------------------------------------------------------------------------
+# AUTH
+# --------------------------------------------------------------------------
+
+class LoginEntrada(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    senha: str = Field(min_length=1)
+
+
+class TokenSaida(BaseModel):
+    access_token: str
+    token_type: str
+    perfil: str
+    aluno_id: Optional[int]
+
+
+class UsuarioEntrada(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    senha: str = Field(min_length=6)
+    perfil: Literal["professor", "aluno"]
+    aluno_id: Optional[int] = None
+
+
+class UsuarioSaida(BaseModel):
+    id: int
+    email: str
+    perfil: str
+    aluno_id: Optional[int]

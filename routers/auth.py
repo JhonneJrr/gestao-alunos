@@ -1,0 +1,41 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from psycopg2.errors import ForeignKeyViolation, UniqueViolation
+
+import auth
+import db
+from schemas import LoginEntrada, TokenSaida, UsuarioEntrada, UsuarioSaida
+
+router = APIRouter(tags=["auth"])
+
+
+@router.post("/auth/login", response_model=TokenSaida)
+def login(dados: LoginEntrada):
+    usuario = db.buscar_usuario_por_email(dados.email)
+    if usuario is None or not auth.senha_confere(dados.senha, usuario["senha_hash"]):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="E-mail ou senha incorretos")
+    return {
+        "access_token": auth.criar_token(usuario),
+        "token_type": "bearer",
+        "perfil": usuario["perfil"],
+        "aluno_id": usuario["aluno_id"],
+    }
+
+
+@router.get("/auth/me", response_model=UsuarioSaida)
+def quem_sou_eu(usuario=Depends(auth.usuario_atual)):
+    return usuario
+
+
+@router.post(
+    "/usuarios", response_model=UsuarioSaida, status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(auth.exige_professor)],
+)
+def criar_usuario(dados: UsuarioEntrada):
+    if dados.perfil == "aluno" and dados.aluno_id is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Usuário aluno precisa de aluno_id")
+    try:
+        return db.inserir_usuario(dados.email, auth.gerar_hash(dados.senha), dados.perfil, dados.aluno_id)
+    except UniqueViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="E-mail ou aluno já possuem login")
+    except ForeignKeyViolation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")

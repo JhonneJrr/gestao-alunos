@@ -15,15 +15,30 @@ Depois de implementar, rode (com o venv ativado e o PostgreSQL no ar):
 E explore em: http://127.0.0.1:8000/docs
 """
 
+import os
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
 from psycopg2.errors import UniqueViolation
 
+import auth
 import db
+from routers import auth as rota_auth
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida
 
 app = FastAPI(title="Gestão de Alunos")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(rota_auth.router)
+
+professor = [Depends(auth.exige_professor)]
 
 
 @app.on_event("startup")
@@ -38,7 +53,7 @@ def raiz():
 
 # ========================= ALUNOS =========================
 
-@app.post("/alunos", response_model=AlunoSaida, status_code=status.HTTP_201_CREATED)
+@app.post("/alunos", response_model=AlunoSaida, status_code=status.HTTP_201_CREATED, dependencies=professor)
 def criar_aluno(aluno: AlunoEntrada):
     try:
         return db.inserir_aluno(aluno.nome, aluno.idade, aluno.matricula, aluno.media)
@@ -46,12 +61,12 @@ def criar_aluno(aluno: AlunoEntrada):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
 
 
-@app.get("/alunos", response_model=List[AlunoSaida])
+@app.get("/alunos", response_model=List[AlunoSaida], dependencies=professor)
 def listar_alunos(idade_minima: Optional[int] = None, media_minima: Optional[float] = None, q: Optional[str] = None):
     return db.listar_alunos(idade_minima, media_minima, q)
 
 
-@app.get("/alunos/{aluno_id}", response_model=AlunoSaida)
+@app.get("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=[Depends(auth.pode_ver_aluno)])
 def buscar_aluno(aluno_id: int):
     aluno = db.buscar_aluno(aluno_id)
     if aluno is None:
@@ -59,7 +74,7 @@ def buscar_aluno(aluno_id: int):
     return aluno
 
 
-@app.patch("/alunos/{aluno_id}", response_model=AlunoSaida)
+@app.patch("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=professor)
 def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
@@ -68,7 +83,7 @@ def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
     return db.atualizar_aluno(aluno_id, **campos)
 
 
-@app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_aluno(aluno_id: int):
     excluido = db.excluir_aluno(aluno_id)
     if not excluido:
@@ -77,7 +92,7 @@ def excluir_aluno(aluno_id: int):
 
 # ========================= DISCIPLINAS (Desafio 2) =========================
 
-@app.post("/disciplinas", response_model=DisciplinaSaida, status_code=status.HTTP_201_CREATED)
+@app.post("/disciplinas", response_model=DisciplinaSaida, status_code=status.HTTP_201_CREATED, dependencies=professor)
 def criar_disciplina(disciplina: DisciplinaEntrada):
     try:
         return db.inserir_disciplina(disciplina.nome, disciplina.carga_horaria)
@@ -85,12 +100,12 @@ def criar_disciplina(disciplina: DisciplinaEntrada):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
 
 
-@app.get("/disciplinas", response_model=List[DisciplinaSaida])
+@app.get("/disciplinas", response_model=List[DisciplinaSaida], dependencies=[Depends(auth.usuario_atual)])
 def listar_disciplinas():
     return db.listar_disciplinas()
 
 
-@app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_disciplina(disciplina_id: int):
     excluido = db.excluir_disciplina(disciplina_id)
     if not excluido:
@@ -99,7 +114,7 @@ def excluir_disciplina(disciplina_id: int):
 
 # ========================= MATRÍCULAS (Desafio 3) =========================
 
-@app.post("/alunos/{aluno_id}/matricular/{disciplina_id}", status_code=status.HTTP_201_CREATED)
+@app.post("/alunos/{aluno_id}/matricular/{disciplina_id}", status_code=status.HTTP_201_CREATED, dependencies=professor)
 def matricular(aluno_id: int, disciplina_id: int):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
@@ -110,7 +125,7 @@ def matricular(aluno_id: int, disciplina_id: int):
     return {"mensagem": "Matrícula realizada"}
 
 
-@app.get("/alunos/{aluno_id}/disciplinas", response_model=List[DisciplinaSaida])
+@app.get("/alunos/{aluno_id}/disciplinas", response_model=List[DisciplinaSaida], dependencies=[Depends(auth.pode_ver_aluno)])
 def disciplinas_do_aluno(aluno_id: int):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
