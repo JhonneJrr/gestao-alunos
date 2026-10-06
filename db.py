@@ -23,6 +23,7 @@ referência ao escrever criar_tabelas().
 
 import os
 import psycopg2
+from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 
@@ -107,10 +108,38 @@ def criar_tabelas():
     """)
 
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS semestres (
+            id           SERIAL PRIMARY KEY,
+            nome         VARCHAR(40) NOT NULL,
+            inicio       DATE NOT NULL,
+            fim          DATE NOT NULL CHECK (fim > inicio),
+            encerrado_em TIMESTAMP NULL
+        )
+    """)
+
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS semestres_unico_ativo
+        ON semestres ((true)) WHERE encerrado_em IS NULL
+    """)
+
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS disciplinas (
             id            SERIAL PRIMARY KEY,
-            nome          VARCHAR(100) NOT NULL UNIQUE,
-            carga_horaria INTEGER NOT NULL
+            nome          VARCHAR(100) NOT NULL,
+            carga_horaria INTEGER NOT NULL,
+            semestre_id   INTEGER REFERENCES semestres(id),
+            UNIQUE (semestre_id, nome)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS grade (
+            id            SERIAL PRIMARY KEY,
+            disciplina_id INTEGER REFERENCES disciplinas(id) ON DELETE CASCADE,
+            dia_semana    SMALLINT CHECK (dia_semana BETWEEN 1 AND 7),
+            hora_inicio   TIME,
+            hora_fim      TIME CHECK (hora_fim > hora_inicio),
+            UNIQUE (disciplina_id, dia_semana, hora_inicio)
         )
     """)
 
@@ -178,9 +207,75 @@ def criar_tabelas():
         )
     """)
 
+    cursor.execute("""
+        ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
+        semestre_id INTEGER REFERENCES semestres(id)
+    """)
+    cursor.execute("""
+        SELECT c.conname FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+        WHERE c.conrelid = 'disciplinas'::regclass AND c.contype = 'u' AND a.attname = 'nome'
+    """)
+    for constraint in cursor.fetchall():
+        cursor.execute(sql.SQL("ALTER TABLE disciplinas DROP CONSTRAINT {}").format(
+            sql.Identifier(constraint["conname"])
+        ))
+    cursor.execute("""
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'disciplinas'::regclass AND conname = 'disciplinas_semestre_id_nome_key'
+    """)
+    if cursor.fetchone() is None:
+        cursor.execute("""
+            ALTER TABLE disciplinas ADD CONSTRAINT disciplinas_semestre_id_nome_key
+            UNIQUE (semestre_id, nome)
+        """)
+
+    cursor.execute("""
+        ALTER TABLE aulas
+        ADD COLUMN IF NOT EXISTS hora_inicio TIME NULL,
+        ADD COLUMN IF NOT EXISTS hora_fim TIME NULL,
+        ADD COLUMN IF NOT EXISTS status VARCHAR(10) NOT NULL DEFAULT 'agendada'
+            CHECK (status IN ('agendada', 'cancelada')),
+        ADD COLUMN IF NOT EXISTS origem VARCHAR(5) NOT NULL DEFAULT 'extra'
+            CHECK (origem IN ('grade', 'extra'))
+    """)
+    cursor.execute("""
+        ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS
+        senha_provisoria BOOLEAN NOT NULL DEFAULT FALSE
+    """)
+
+    cursor.execute("SELECT 1 FROM disciplinas WHERE semestre_id IS NULL LIMIT 1")
+    if cursor.fetchone() is not None:
+        # Reutiliza o ativo para respeitar o indice unico nas proximas execucoes.
+        cursor.execute("""
+            INSERT INTO semestres (nome, inicio, fim)
+            SELECT 'Semestre atual', CURRENT_DATE - 30, CURRENT_DATE + 120
+            WHERE NOT EXISTS (SELECT 1 FROM semestres WHERE encerrado_em IS NULL)
+        """)
+        cursor.execute("""
+            UPDATE disciplinas SET semestre_id = (
+                SELECT id FROM semestres WHERE encerrado_em IS NULL
+            ) WHERE semestre_id IS NULL
+        """)
+
     conexao.commit()
     cursor.close()
     conexao.close()
+
+
+# --------------------------------------------------------------------------
+# SEMESTRES
+# --------------------------------------------------------------------------
+
+def inserir_semestre(nome, inicio, fim):
+    return executar_retornando(
+        "INSERT INTO semestres (nome, inicio, fim) VALUES (%s, %s, %s) RETURNING *",
+        (nome, inicio, fim),
+    )
+
+
+def semestre_ativo():
+    return consultar("SELECT * FROM semestres WHERE encerrado_em IS NULL", um=True)
 
 
 # --------------------------------------------------------------------------

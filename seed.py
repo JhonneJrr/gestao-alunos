@@ -5,6 +5,7 @@
 
 import os
 import sys
+from datetime import date, timedelta
 
 import auth
 import db
@@ -29,6 +30,9 @@ def popular():
     db.criar_tabelas()
     nomes = [l["tablename"] for l in db.consultar("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
     db.executar("TRUNCATE " + ", ".join(nomes) + " RESTART IDENTITY CASCADE")
+
+    hoje = date.today()
+    db.inserir_semestre("Semestre atual", hoje - timedelta(days=30), hoje + timedelta(days=120))
 
     senha = os.getenv("SEED_SENHA", "escola123")
     senha_hash = auth.gerar_hash(senha)

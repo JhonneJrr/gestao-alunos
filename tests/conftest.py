@@ -1,4 +1,5 @@
 import os
+from datetime import date, timedelta
 from urllib.parse import urlparse
 
 import pytest
@@ -29,7 +30,13 @@ def banco_limpo():
     db.criar_tabelas()
     nomes = [linha["tablename"] for linha in db.consultar("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
     db.executar("TRUNCATE " + ", ".join(nomes) + " RESTART IDENTITY CASCADE")
-    yield
+    hoje = date.today()
+    yield db.inserir_semestre("Teste", hoje - timedelta(days=30), hoje + timedelta(days=365))
+
+
+@pytest.fixture
+def semestre(banco_limpo):
+    return banco_limpo
 
 
 from fastapi.testclient import TestClient  # noqa: E402

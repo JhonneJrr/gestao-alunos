@@ -19,10 +19,32 @@ CREATE TABLE IF NOT EXISTS alunos (
     media     NUMERIC(4,2) DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS semestres (
+    id           SERIAL PRIMARY KEY,
+    nome         VARCHAR(40) NOT NULL,
+    inicio       DATE NOT NULL,
+    fim          DATE NOT NULL CHECK (fim > inicio),
+    encerrado_em TIMESTAMP NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS semestres_unico_ativo
+ON semestres ((true)) WHERE encerrado_em IS NULL;
+
 CREATE TABLE IF NOT EXISTS disciplinas (
     id            SERIAL PRIMARY KEY,
-    nome          VARCHAR(100) NOT NULL UNIQUE,
-    carga_horaria INTEGER NOT NULL
+    nome          VARCHAR(100) NOT NULL,
+    carga_horaria INTEGER NOT NULL,
+    semestre_id   INTEGER REFERENCES semestres(id),
+    UNIQUE (semestre_id, nome)
+);
+
+CREATE TABLE IF NOT EXISTS grade (
+    id            SERIAL PRIMARY KEY,
+    disciplina_id INTEGER REFERENCES disciplinas(id) ON DELETE CASCADE,
+    dia_semana    SMALLINT CHECK (dia_semana BETWEEN 1 AND 7),
+    hora_inicio   TIME,
+    hora_fim      TIME CHECK (hora_fim > hora_inicio),
+    UNIQUE (disciplina_id, dia_semana, hora_inicio)
 );
 
 -- Tabela de JUNÇÃO: modela o "muitos-para-muitos".
@@ -47,7 +69,8 @@ CREATE TABLE IF NOT EXISTS usuarios (
     email      VARCHAR(120) UNIQUE NOT NULL,
     senha_hash TEXT NOT NULL,
     perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('professor', 'aluno')),
-    aluno_id   INTEGER UNIQUE REFERENCES alunos(id) ON DELETE CASCADE
+    aluno_id   INTEGER UNIQUE REFERENCES alunos(id) ON DELETE CASCADE,
+    senha_provisoria BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS avaliacoes (
@@ -68,6 +91,10 @@ CREATE TABLE IF NOT EXISTS aulas (
     id            SERIAL PRIMARY KEY,
     disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
     data          DATE NOT NULL,
+    hora_inicio   TIME NULL,
+    hora_fim      TIME NULL,
+    status        VARCHAR(10) NOT NULL DEFAULT 'agendada' CHECK (status IN ('agendada', 'cancelada')),
+    origem        VARCHAR(5) NOT NULL DEFAULT 'extra' CHECK (origem IN ('grade', 'extra')),
     UNIQUE (disciplina_id, data)
 );
 
