@@ -36,6 +36,14 @@ class AlunoAtualizacao(BaseModel):
     matricula: Optional[str] = Field(default=None, min_length=1, max_length=20)
     media: Optional[float] = Field(default=None, ge=0, le=10)
 
+    @model_validator(mode="after")
+    def validar_campos(self):
+        campos = self.model_dump(exclude_unset=True)
+        for campo in ("nome", "matricula", "media"):
+            if campo in campos and campos[campo] is None:
+                raise ValueError(f"{campo} não pode ser nulo")
+        return self
+
 
 class AlunoSaida(BaseModel):
     id: int
@@ -64,8 +72,12 @@ class DisciplinaAtualizacao(BaseModel):
 
     @model_validator(mode="after")
     def validar_campos(self):
-        if not self.model_dump(exclude_unset=True):
+        campos = self.model_dump(exclude_unset=True)
+        if not campos:
             raise ValueError("Informe ao menos um campo")
+        for campo in ("nome", "carga_horaria"):
+            if campo in campos and campos[campo] is None:
+                raise ValueError(f"{campo} não pode ser nulo")
         return self
 
 
@@ -327,8 +339,12 @@ class AvisoAtualizacao(BaseModel):
 
     @model_validator(mode="after")
     def validar_campos(self):
-        if not self.model_dump(exclude_unset=True):
+        campos = self.model_dump(exclude_unset=True)
+        if not campos:
             raise ValueError("Informe ao menos um campo")
+        for campo in ("titulo", "mensagem", "data"):
+            if campo in campos and campos[campo] is None:
+                raise ValueError(f"{campo} não pode ser nulo")
         return self
 
 

@@ -302,6 +302,7 @@ def linhas_resumo_semestre(semestre_id):
                 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
                 WHERE a.disciplina_id = d.id AND n.aluno_id = m.aluno_id) AS media,
                (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id
+                AND au.status = 'agendada'
                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
                (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
                 WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
@@ -904,7 +905,9 @@ def frequencia_da_turma(disciplina_id):
     return consultar(
         """
         SELECT al.*,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id) AS aulas,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id
+                 AND au.status = 'agendada'
+                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
                (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
                  WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = al.id AND p.presente) AS presentes
         FROM matriculas m
@@ -920,7 +923,9 @@ def linhas_frequencia_aluno(aluno_id):
     return consultar(
         """
         SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id) AS aulas,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id
+                 AND au.status = 'agendada'
+                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
                (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
                  WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
         FROM matriculas m
@@ -996,7 +1001,9 @@ def percentuais_por_aluno():
     linhas = consultar(
         """
         SELECT m.aluno_id,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id) AS aulas,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id
+                 AND au.status = 'agendada'
+                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
                (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
                  WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
         FROM matriculas m

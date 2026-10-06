@@ -113,7 +113,7 @@ def _preparar_escrita(operacao, aluno, nome):
     aula = db.inserir_aula(disciplina_id, hoje, "08:00", "09:00")
     if operacao != "matricular":
         db.matricular(aluno_id, disciplina_id)
-    if operacao in ("lancar_nota", "apagar_nota"):
+    if operacao in ("lancar_nota", "apagar_nota", "excluir_aluno"):
         db.lancar_nota(avaliacao["id"], aluno_id, 5)
     if operacao == "reativar_aula":
         db.atualizar_aula(aula["id"], status="cancelada")
@@ -136,6 +136,7 @@ def _preparar_escrita(operacao, aluno, nome):
         "excluir_avaliacao": ("DELETE", f"/avaliacoes/{avaliacao['id']}", None, 204),
         "editar_disciplina": ("PATCH", f"/disciplinas/{disciplina_id}", {"carga_horaria": 60}, 200),
         "excluir_disciplina": ("DELETE", f"/disciplinas/{disciplina_id}", None, 204),
+        "excluir_aluno": ("DELETE", f"/alunos/{aluno_id}", None, 204),
     }
     return disciplina, escritas[operacao]
 
@@ -158,13 +159,16 @@ def _leituras(disciplina_id, aluno_id, semestre_id):
 @pytest.mark.parametrize("operacao", [
     "lancar_nota", "apagar_nota", "chamada", "criar_aula", "cancelar_aula", "reativar_aula",
     "remarcar_aula", "horario_aula", "grade", "matricular", "desmatricular", "criar_avaliacao",
-    "excluir_avaliacao", "editar_disciplina", "excluir_disciplina",
+    "excluir_avaliacao", "editar_disciplina", "excluir_disciplina", "excluir_aluno",
 ])
 def test_escrita_funciona_aberto_e_da_409_encerrado_sem_mudar_leituras(cliente, prof, semestre, operacao):
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     _, (metodo, url, dados, codigo) = _preparar_escrita(operacao, aluno, "Aberta")
     resposta = cliente.request(metodo, url, json=dados, headers=prof)
     assert resposta.status_code == codigo
+    if operacao == "excluir_aluno":
+        assert db.buscar_aluno(aluno["id"]) is None
+        aluno = db.inserir_aluno("Ana", 20, "1", 0)
     disciplina, (metodo, url, dados, _) = _preparar_escrita(operacao, aluno, "Encerrada")
     leituras = _leituras(disciplina["id"], aluno["id"], semestre["id"])
     antes = []
@@ -175,7 +179,11 @@ def test_escrita_funciona_aberto_e_da_409_encerrado_sem_mudar_leituras(cliente, 
     assert cliente.post(f"/semestres/{semestre['id']}/encerrar", headers=prof).status_code == 200
     resposta = cliente.request(metodo, url, json=dados, headers=prof)
     assert resposta.status_code == 409
-    assert resposta.json() == {"detail": "Semestre encerrado"}
+    detalhe = "Aluno tem historico em semestre encerrado" if operacao == "excluir_aluno" else "Semestre encerrado"
+    assert resposta.json() == {"detail": detalhe}
+    if operacao == "excluir_aluno":
+        assert db.buscar_aluno(aluno["id"])["nome"] == "Ana"
+        assert [linha["valor"] for linha in db.linhas_boletim(aluno["id"])] == [5]
     for leitura, conteudo in zip(leituras, antes):
         resposta = cliente.get(leitura, headers=prof)
         assert resposta.status_code == 200

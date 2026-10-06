@@ -1,3 +1,9 @@
+import csv
+import io
+from datetime import date, timedelta
+
+import pytest
+
 import db
 
 
@@ -55,6 +61,57 @@ def test_frequencia_da_turma_e_do_aluno(cliente, prof):
     freq = cliente.get(f"/alunos/{bia['id']}/frequencia", headers=prof).json()
     assert freq[0]["disciplina"]["nome"] == "Python" and freq[0]["percentual"] == 50
     assert cliente.get("/alunos/999/frequencia", headers=prof).status_code == 404
+
+
+@pytest.mark.parametrize("leitura", ["turma", "aluno", "csv", "dashboard", "situacao", "resumo"])
+def test_frequencia_ignora_aulas_sem_chamada_e_canceladas(cliente, prof, semestre, leitura):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    db.matricular(aluno["id"], disciplina["id"])
+    avaliacao = db.inserir_avaliacao(disciplina["id"], "P1", 100)
+    db.lancar_nota(avaliacao["id"], aluno["id"], 8)
+    hoje = date.today()
+    db.registrar_chamada(disciplina["id"], hoje, [{"aluno_id": aluno["id"], "presente": True}])
+    for dias in (1, 2):
+        db.inserir_aula(disciplina["id"], hoje + timedelta(days=dias))
+    cancelada = db.inserir_aula(disciplina["id"], hoje + timedelta(days=3))
+    db.registrar_chamada(disciplina["id"], cancelada["data"], [{"aluno_id": aluno["id"], "presente": False}])
+    db.atualizar_aula(cancelada["id"], status="cancelada")
+    rotas = {
+        "turma": f"/disciplinas/{disciplina['id']}/frequencia",
+        "aluno": f"/alunos/{aluno['id']}/frequencia",
+        "csv": f"/disciplinas/{disciplina['id']}/frequencia.csv",
+        "dashboard": "/dashboard",
+        "situacao": f"/alunos/{aluno['id']}/situacao",
+        "resumo": f"/semestres/{semestre['id']}/resumo",
+    }
+    for aulas, percentual, aprovado in ((1, 100, True), (2, 50, False)):
+        if aulas == 2:
+            assert _chamada(cliente, prof, disciplina, (hoje + timedelta(days=1)).isoformat(), [
+                {"aluno_id": aluno["id"], "presente": False},
+            ]).status_code == 204
+        resposta = cliente.get(rotas[leitura], headers=prof)
+        assert resposta.status_code == 200
+        if leitura == "csv":
+            linhas = list(csv.reader(io.StringIO(resposta.content.decode("utf-8-sig")), delimiter=";"))
+            assert linhas == [
+                ["Matrícula", "Nome", "Presenças", "Aulas", "Frequência (%)"],
+                ["1", "Ana", "1", str(aulas), f"{percentual}.0"],
+            ]
+        elif leitura in ("turma", "aluno"):
+            assert len(resposta.json()) == 1
+            assert resposta.json()[0]["percentual"] == percentual
+        elif leitura == "dashboard":
+            painel = resposta.json()
+            assert painel["frequencia_media"] == percentual
+            assert painel["ranking"][0]["frequencia_geral"] == percentual
+            assert [a["id"] for a in painel["alunos_em_risco"]] == ([] if aprovado else [aluno["id"]])
+        elif leitura == "situacao":
+            assert resposta.json() == {"media_geral": 8, "frequencia_geral": percentual, "aprovado": aprovado}
+        else:
+            assert resposta.json()[0]["frequencia_media"] == percentual
+            assert resposta.json()[0]["aprovados"] == (1 if aprovado else 0)
+            assert resposta.json()[0]["reprovados"] == (0 if aprovado else 1)
 
 
 def test_ausencia_sem_registro_conta_como_falta(cliente, prof):

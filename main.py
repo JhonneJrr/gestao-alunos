@@ -122,6 +122,10 @@ def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
 
 @app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_aluno(aluno_id: int):
+    for disciplina in db.disciplinas_do_aluno(aluno_id):
+        semestre = db.buscar_semestre(disciplina["semestre_id"])
+        if semestre["encerrado_em"] is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aluno tem historico em semestre encerrado")
     excluido = db.excluir_aluno(aluno_id)
     if not excluido:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")

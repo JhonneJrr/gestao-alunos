@@ -189,6 +189,14 @@ def test_apagar_nota_recalcula_media_ponderada_geral_e_ultima_nota(cliente, prof
 
 
 @pytest.mark.parametrize("recurso,indice,invalido,valido", [
+    ("alunos", 0, {"nome": None}, {"nome": "Bia"}),
+    ("alunos", 0, {"matricula": None}, {"matricula": "2"}),
+    ("alunos", 0, {"media": None}, {"media": 8}),
+    ("disciplinas", 1, {"nome": None}, {"nome": "Java"}),
+    ("disciplinas", 1, {"carga_horaria": None}, {"carga_horaria": 60}),
+    ("avisos", 2, {"titulo": None}, {"titulo": "Trabalho"}),
+    ("avisos", 2, {"mensagem": None}, {"mensagem": "Entregar"}),
+    ("avisos", 2, {"data": None}, {"data": "2026-10-08"}),
     ("alunos", 0, {"matricula": ""}, {"matricula": "2"}),
     ("disciplinas", 1, {"nome": ""}, {"nome": "Java"}),
     ("disciplinas", 1, {"carga_horaria": 0}, {"carga_horaria": 60}),
@@ -203,6 +211,15 @@ def test_patch_campo_invalido_422_e_valido_200(cliente, prof, cenario, recurso, 
     assert resposta.status_code == 200
     for campo, valor in valido.items():
         assert resposta.json()[campo] == valor
+
+
+def test_patch_aluno_idade_nula_continua_permitida(cliente, prof, cenario):
+    aluno = cenario[0]
+    resposta = cliente.patch(f"/alunos/{aluno['id']}", json={"idade": None}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["idade"] is None
+    assert db.buscar_aluno(aluno["id"])["idade"] is None
+    assert resposta.json()["nome"] == aluno["nome"]
 
 
 @pytest.mark.parametrize("operacao", ["aluno", "disciplina", "aviso", "desmatricular", "apagar_nota"])

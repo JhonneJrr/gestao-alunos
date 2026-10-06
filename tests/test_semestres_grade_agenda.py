@@ -839,6 +839,31 @@ def test_patch_aula_rejeita_corpo_vazio_e_campos_invalidos(cliente, prof, dados)
     assert db.listar_aulas(disciplina["id"]) == [{**aula, "status": "cancelada"}]
 
 
+@pytest.mark.parametrize("presente", [False, True])
+def test_cancelar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof, presente):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    db.matricular(aluno["id"], disciplina["id"])
+    hoje = date.today()
+    aula = db.inserir_aula(disciplina["id"], hoje)
+    caminho = f"/aulas/{aula['id']}"
+    resposta = cliente.patch(caminho, json={"status": "cancelada"}, headers=prof)
+    assert resposta.status_code == 200
+    assert db.buscar_aula(aula["id"])["status"] == "cancelada"
+    resposta = cliente.patch(caminho, json={"status": "agendada"}, headers=prof)
+    assert resposta.status_code == 200
+    presencas = [{"aluno_id": aluno["id"], "presente": presente}]
+    db.registrar_chamada(disciplina["id"], hoje, presencas)
+    resposta = cliente.patch(caminho, json={"status": "cancelada"}, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Aula já tem presenças"}
+    assert db.buscar_aula(aula["id"])["status"] == "agendada"
+    assert db.presencas_do_dia(disciplina["id"], hoje) == presencas
+    resposta = cliente.patch(caminho, json={"status": "agendada"}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["status"] == "agendada"
+
+
 def test_remarcar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
     aluno = db.inserir_aluno("Ana", 20, "1", 0)

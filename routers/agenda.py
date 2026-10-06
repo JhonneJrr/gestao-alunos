@@ -54,7 +54,7 @@ def atualizar_aula(aula_id: int, dados: AulaAtualizacao):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aula não encontrada")
     exigir_semestre_aberto(aula["disciplina_id"])
     campos = dados.model_dump(exclude_unset=True)
-    if "data" in campos and campos["data"] != aula["data"]:
+    if campos.get("status") == "cancelada" or ("data" in campos and campos["data"] != aula["data"]):
         if db.presencas_do_dia(aula["disciplina_id"], aula["data"]):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aula já tem presenças")
     try:
