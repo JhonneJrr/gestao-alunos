@@ -2,7 +2,7 @@
 
 API FastAPI com PostgreSQL e SQL puro para alunos, disciplinas, matrículas,
 avaliações, notas, frequência, avisos e dashboard. A autenticação usa JWT
-Bearer e os perfis `professor` e `aluno`.
+Bearer e os perfis `escola`, `professor` e `aluno`.
 
 ## Como rodar localmente
 
@@ -52,11 +52,13 @@ de popular. Use o banco local de desenvolvimento:
 Sem `--apagar-tudo`, o comando recusa a execução e explica como executá-lo.
 Repetir o seed recria os mesmos dados: seis alunos matriculados em quatro
 disciplinas, avaliações P1/P2, notas, chamadas e dois avisos. Ana aparece no
-ranking e Carla fica em risco; Redes fica sem notas e aulas.
+ranking e Carla fica em risco; Redes fica sem professor, notas e aulas.
 
 | Perfil | E-mail |
 | --- | --- |
-| Professor | `prof@escola.com` |
+| Escola | `escola@escola.com` |
+| Professor — Prof. Carlos (Python e Banco de Dados) | `prof@escola.com` |
+| Professor — Profa. Marta (Algoritmos) | `marta@escola.com` |
 | Aluno — Ana | `ana@escola.com` |
 | Aluno — Bruno | `bruno@escola.com` |
 | Aluno — Carla | `carla@escola.com` |
@@ -65,8 +67,11 @@ ranking e Carla fica em risco; Redes fica sem notas e aulas.
 | Aluno — Fabio | `fabio@escola.com` |
 
 A senha de todos é `escola123`, ou o valor de `SEED_SENHA` usado ao popular.
-Faça `POST /auth/login` com `{"email":"prof@escola.com","senha":"escola123"}`
+Para tarefas da escola (semestre, disciplinas, grade, alunos, matrículas e
+professores), faça `POST /auth/login` com `{"email":"escola@escola.com","senha":"escola123"}`
 e envie o `access_token` recebido no header `Authorization: Bearer <token>`.
+Use `prof@escola.com` ou `marta@escola.com` para operar apenas as disciplinas
+do respectivo professor.
 
 ## Testes
 
@@ -90,68 +95,79 @@ sem PostgreSQL:
 
 ## Endpoints
 
-Todas as rotas abaixo exigem Bearer, exceto `/` e `/auth/login`. O professor
-tem acesso completo; nas rotas indicadas como “Professor ou próprio aluno”,
-o aluno só pode consultar o seu `aluno_id`.
+Todas as rotas abaixo exigem Bearer, exceto `/` e `/auth/login`.
+Legenda: **E** = escola, **P** = professor, **A** = aluno. Nas rotas de
+disciplinas, P acessa somente as suas e A somente aquelas em que está
+matriculado. Nas rotas com `aluno_id`, P consulta somente alunos das suas
+disciplinas (com dados restritos a elas) e A somente o próprio `aluno_id`.
 
 | Método | Rota | Perfil |
 | --- | --- | --- |
 | GET | `/` | Público |
 | POST | `/auth/login` | Público |
-| GET | `/auth/me` | Professor ou aluno |
-| POST | `/usuarios` | Professor |
-| POST, GET | `/alunos` | Professor |
-| GET | `/alunos/{aluno_id}` | Professor ou próprio aluno |
-| PATCH, DELETE | `/alunos/{aluno_id}` | Professor |
-| POST | `/disciplinas` | Professor |
-| GET | `/disciplinas` | Professor ou aluno |
-| DELETE | `/disciplinas/{disciplina_id}` | Professor |
-| GET | `/disciplinas/{disciplina_id}/alunos` | Professor |
-| POST | `/alunos/{aluno_id}/matricular/{disciplina_id}` | Professor |
-| GET | `/alunos/{aluno_id}/disciplinas` | Professor ou próprio aluno |
-| POST | `/disciplinas/{disciplina_id}/avaliacoes` | Professor |
-| GET | `/disciplinas/{disciplina_id}/avaliacoes` | Professor ou aluno |
-| DELETE | `/avaliacoes/{avaliacao_id}` | Professor |
-| PUT | `/avaliacoes/{avaliacao_id}/notas/{aluno_id}` | Professor |
-| GET | `/alunos/{aluno_id}/boletim` | Professor ou próprio aluno |
-| GET | `/avaliacoes/pendentes` | Professor |
-| PUT, GET | `/disciplinas/{disciplina_id}/chamada` | Professor |
-| GET | `/disciplinas/{disciplina_id}/aulas` | Professor |
-| GET | `/disciplinas/{disciplina_id}/frequencia` | Professor |
-| GET | `/alunos/{aluno_id}/frequencia` | Professor ou próprio aluno |
-| GET | `/avisos` | Professor ou aluno |
-| POST | `/avisos` | Professor |
-| DELETE | `/avisos/{aviso_id}` | Professor |
-| GET | `/alunos/{aluno_id}/situacao` | Professor ou próprio aluno |
-| GET | `/dashboard` | Professor |
-| POST | `/semestres` | Professor |
-| GET | `/semestres` | Professor |
-| GET | `/semestres/atual` | Professor |
-| PUT | `/disciplinas/{disciplina_id}/grade` | Professor |
-| GET | `/disciplinas/{disciplina_id}/grade` | Professor ou aluno |
-| GET | `/agenda?data=AAAA-MM-DD` | Professor |
-| GET | `/agenda/mes?mes=AAAA-MM` | Professor |
-| POST | `/disciplinas/{disciplina_id}/aulas` | Professor |
-| PATCH | `/aulas/{aula_id}` | Professor |
-| PATCH | `/disciplinas/{disciplina_id}` | Professor |
-| PATCH | `/avisos/{aviso_id}` | Professor |
-| DELETE | `/alunos/{aluno_id}/matricular/{disciplina_id}` | Professor |
-| DELETE | `/avaliacoes/{avaliacao_id}/notas/{aluno_id}` | Professor |
-| POST | `/alunos/{aluno_id}/redefinir-senha` | Professor |
-| POST | `/auth/trocar-senha` | Professor ou aluno |
-| GET | `/alunos/{aluno_id}/boletim.csv` | Professor ou próprio aluno |
-| GET | `/disciplinas/{disciplina_id}/frequencia.csv` | Professor |
-| POST | `/semestres/{semestre_id}/encerrar` | Professor |
-| GET | `/semestres/{semestre_id}/resumo` | Professor |
+| GET | `/auth/me` | E, P, A |
+| POST | `/usuarios` | E |
+| POST | `/alunos` | E |
+| GET | `/alunos` | E, P |
+| GET | `/alunos/{aluno_id}` | E, P, A |
+| PATCH, DELETE | `/alunos/{aluno_id}` | E |
+| POST | `/disciplinas` | E |
+| GET | `/disciplinas` | E, P, A |
+| PATCH, DELETE | `/disciplinas/{disciplina_id}` | E |
+| GET | `/disciplinas/{disciplina_id}/alunos` | E, P |
+| POST, DELETE | `/alunos/{aluno_id}/matricular/{disciplina_id}` | E |
+| GET | `/alunos/{aluno_id}/disciplinas` | E, P, A |
+| POST, GET | `/disciplinas/{disciplina_id}/avaliacoes` | E, P |
+| DELETE | `/avaliacoes/{avaliacao_id}` | E, P (disciplina da avaliação) |
+| PUT, DELETE | `/avaliacoes/{avaliacao_id}/notas/{aluno_id}` | E, P (disciplina da avaliação; lançar/limpar nota) |
+| GET | `/alunos/{aluno_id}/boletim` | E, P, A |
+| GET | `/avaliacoes/pendentes` | E, P |
+| PUT, GET | `/disciplinas/{disciplina_id}/chamada` | E, P |
+| GET | `/disciplinas/{disciplina_id}/aulas` | E, P |
+| GET | `/disciplinas/{disciplina_id}/frequencia` | E, P |
+| GET | `/alunos/{aluno_id}/frequencia` | E, P, A |
+| GET | `/avisos` | E, P, A (gerais e das disciplinas acessíveis) |
+| POST | `/avisos` | E (geral ou por disciplina), P (por disciplina própria) |
+| PATCH, DELETE | `/avisos/{aviso_id}` | E, P (somente avisos de sua autoria) |
+| GET | `/alunos/{aluno_id}/situacao` | E, P, A |
+| GET | `/dashboard` | E, P |
+| POST, GET | `/semestres` | E |
+| GET | `/semestres/atual` | E, P, A |
+| PUT | `/disciplinas/{disciplina_id}/grade` | E |
+| GET | `/disciplinas/{disciplina_id}/grade` | E, P, A |
+| GET | `/agenda?data=AAAA-MM-DD` | E, P |
+| GET | `/agenda/mes?mes=AAAA-MM` | E, P |
+| POST | `/disciplinas/{disciplina_id}/aulas` | E, P (aula extra) |
+| PATCH | `/aulas/{aula_id}` | E, P (disciplina da aula) |
+| POST | `/alunos/{aluno_id}/redefinir-senha` | E |
+| POST | `/auth/trocar-senha` | E, P, A (própria senha) |
+| POST, GET | `/professores` | E |
+| POST | `/professores/{professor_id}/redefinir-senha` | E |
+| GET | `/alunos/{aluno_id}/boletim.csv` | E, P, A |
+| GET | `/disciplinas/{disciplina_id}/frequencia.csv` | E, P |
+| POST | `/semestres/{semestre_id}/encerrar` | E |
+| GET | `/semestres/{semestre_id}/resumo` | E |
 
 As listas de alunos, disciplinas e avisos aceitam `q`, `pagina` e `tamanho`,
 e retornam `{itens, total, pagina, tamanho}`. A busca de alunos considera nome
 ou matrícula. `GET /disciplinas/{disciplina_id}/chamada` exige `data=YYYY-MM-DD`.
 As datas no JSON usam `YYYY-MM-DD` e `matricula` é uma string.
+Avisos por disciplina usam `POST /avisos` com `disciplina_id`; `GET /avisos`
+inclui avisos gerais e filtra os de disciplina conforme o perfil. A agenda,
+as avaliações pendentes e o dashboard também são filtrados para P.
 
-**Fluxo:** semestre → grade → agenda → chamada → notas → encerrar. Crie o
-semestre e as disciplinas, defina a grade para gerar as aulas, consulte a agenda,
-registre a chamada e as notas e encerre o semestre. O encerramento bloqueia
+**Perfis:** a escola é o superconjunto de permissões: administra semestres,
+disciplinas, grade, alunos, matrículas e professores e também opera todas as
+disciplinas. Cada disciplina tem no máximo um professor; ele opera somente as
+suas e vê médias e frequência somente nelas. O aluno consulta seus próprios
+dados e as disciplinas em que está matriculado; todos podem trocar a própria senha.
+
+**Fluxo:** semestre → disciplina com professor e grade → matrícula → agenda →
+chamada → notas → encerrar. Com `escola@escola.com`, crie o semestre, cadastre
+professores e alunos, crie as disciplinas com `professor_id`, defina a grade para
+gerar as aulas e matricule os alunos. A escola ou o professor da disciplina
+consulta a agenda, registra a chamada, cria avaliações e lança notas; a escola
+encerra o semestre. O encerramento bloqueia
 escritas nas disciplinas do semestre; as consultas e o resumo continuam disponíveis.
 
 ## Produção
