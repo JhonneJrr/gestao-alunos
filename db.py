@@ -354,22 +354,32 @@ def salvar_grade(disciplina_id, itens):
 # CRUD de ALUNOS
 # --------------------------------------------------------------------------
 
-def inserir_aluno(nome, idade, matricula, media=0):
+def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None):
     conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute(
-        """
-        INSERT INTO alunos (nome, idade, matricula, media)
-        VALUES (%s, %s, %s, %s)
-        RETURNING *
-        """,
-        (nome, idade, matricula, media),
-    )
-    aluno = cursor.fetchone()
-    conexao.commit()
-    cursor.close()
-    conexao.close()
-    return aluno
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            """
+            INSERT INTO alunos (nome, idade, matricula, media)
+            VALUES (%s, %s, %s, %s)
+            RETURNING *
+            """,
+            (nome, idade, matricula, media),
+        )
+        aluno = cursor.fetchone()
+        if email is not None:
+            cursor.execute(
+                """
+                INSERT INTO usuarios (email, senha_hash, perfil, aluno_id, senha_provisoria)
+                VALUES (%s, %s, 'aluno', %s, TRUE)
+                """,
+                (email.lower(), senha_hash, aluno["id"]),
+            )
+        conexao.commit()
+        cursor.close()
+        return aluno
+    finally:
+        conexao.close()
 
 
 def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10):
@@ -600,6 +610,20 @@ def buscar_usuario_por_email(email):
 
 def buscar_usuario(usuario_id):
     return consultar("SELECT * FROM usuarios WHERE id = %s", (usuario_id,), um=True)
+
+
+def redefinir_senha_aluno(aluno_id, senha_hash):
+    return executar_retornando(
+        "UPDATE usuarios SET senha_hash = %s, senha_provisoria = TRUE WHERE aluno_id = %s RETURNING id",
+        (senha_hash, aluno_id),
+    )
+
+
+def trocar_senha(usuario_id, senha_hash):
+    executar(
+        "UPDATE usuarios SET senha_hash = %s, senha_provisoria = FALSE WHERE id = %s",
+        (senha_hash, usuario_id),
+    )
 
 
 # --------------------------------------------------------------------------

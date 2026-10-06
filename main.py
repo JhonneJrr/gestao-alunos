@@ -27,7 +27,7 @@ import db
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
-from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina
+from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
 app = FastAPI(title="Gestão de Alunos")
 
@@ -61,12 +61,29 @@ def raiz():
 
 # ========================= ALUNOS =========================
 
-@app.post("/alunos", response_model=AlunoSaida, status_code=status.HTTP_201_CREATED, dependencies=professor)
+@app.post("/alunos", response_model=AlunoCriacaoSaida, response_model_exclude_none=True, status_code=status.HTTP_201_CREATED, dependencies=professor)
 def criar_aluno(aluno: AlunoEntrada):
+    senha = auth.gerar_senha_provisoria() if aluno.email is not None else None
     try:
-        return db.inserir_aluno(aluno.nome, aluno.idade, aluno.matricula, aluno.media)
-    except UniqueViolation:
+        criado = db.inserir_aluno(
+            aluno.nome, aluno.idade, aluno.matricula, aluno.media,
+            aluno.email, auth.gerar_hash(senha) if senha is not None else None,
+        )
+    except UniqueViolation as erro:
+        if erro.diag.constraint_name == "usuarios_email_key":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="E-mail já cadastrado")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
+    if senha is not None:
+        criado["senha_provisoria_texto"] = senha
+    return criado
+
+
+@app.post("/alunos/{aluno_id}/redefinir-senha", response_model=SenhaProvisoriaSaida, dependencies=professor)
+def redefinir_senha_aluno(aluno_id: int):
+    senha = auth.gerar_senha_provisoria()
+    if db.redefinir_senha_aluno(aluno_id, auth.gerar_hash(senha)) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno sem login")
+    return {"senha_provisoria_texto": senha}
 
 
 @app.get("/alunos", response_model=Pagina[AlunoSaida], dependencies=professor)

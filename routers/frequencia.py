@@ -1,7 +1,9 @@
+import csv
+import io
 from datetime import date
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from psycopg2.errors import ForeignKeyViolation
 
 import auth
@@ -54,6 +56,22 @@ def frequencia_da_turma(disciplina_id: int):
     for linha in db.frequencia_da_turma(disciplina_id):
         turma.append({**linha, "percentual": regras.percentual(linha["presentes"], linha["aulas"])})
     return turma
+
+
+@router.get("/disciplinas/{disciplina_id}/frequencia.csv", dependencies=professor)
+def frequencia_csv(disciplina_id: int):
+    turma = frequencia_da_turma(disciplina_id)
+    arquivo = io.StringIO()
+    escritor = csv.writer(arquivo, delimiter=";")
+    escritor.writerow(["Matrícula", "Nome", "Presenças", "Aulas", "Frequência (%)"])
+    for aluno in turma:
+        escritor.writerow([
+            aluno["matricula"], aluno["nome"], aluno["presentes"], aluno["aulas"], aluno["percentual"],
+        ])
+    return Response(
+        content=arquivo.getvalue().encode("utf-8-sig"), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="frequencia-{disciplina_id}.csv"'},
+    )
 
 
 @router.get("/alunos/{aluno_id}/frequencia", response_model=List[FrequenciaDaMateria], dependencies=[Depends(auth.pode_ver_aluno)])

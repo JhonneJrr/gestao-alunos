@@ -1,3 +1,5 @@
+import csv
+import io
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -78,6 +80,28 @@ def boletim(aluno_id: int):
     if db.buscar_aluno(aluno_id) is None:
         raise _nao_encontrado("Aluno não encontrado")
     return regras.montar_boletim(db.linhas_boletim(aluno_id))
+
+
+@router.get("/alunos/{aluno_id}/boletim.csv", dependencies=[Depends(auth.pode_ver_aluno)])
+def boletim_csv(aluno_id: int):
+    materias = boletim(aluno_id)
+    arquivo = io.StringIO()
+    escritor = csv.writer(arquivo, delimiter=";")
+    escritor.writerow(["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial"])
+    for materia in materias:
+        nome = materia["disciplina"]["nome"]
+        parcial = "Sim" if materia["parcial"] else "Não"
+        if not materia["notas"]:
+            escritor.writerow([nome, "", "", "", materia["media"], parcial])
+        for nota in materia["notas"]:
+            escritor.writerow([
+                nome, nota["avaliacao"]["nome"], nota["avaliacao"]["peso"],
+                nota["valor"], materia["media"], parcial,
+            ])
+    return Response(
+        content=arquivo.getvalue().encode("utf-8-sig"), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="boletim-{aluno_id}.csv"'},
+    )
 
 
 @router.get("/avaliacoes/pendentes", response_model=List[AvaliacaoPendente], dependencies=professor)

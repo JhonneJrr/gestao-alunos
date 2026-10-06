@@ -27,6 +27,7 @@ class AlunoEntrada(BaseModel):
     idade: int = Field(ge=0, le=120)
     matricula: str = Field(min_length=1, max_length=20)
     media: float = Field(default=0, ge=0, le=10)
+    email: Optional[str] = Field(default=None, min_length=3, max_length=120)
 
 
 class AlunoAtualizacao(BaseModel):
@@ -42,6 +43,10 @@ class AlunoSaida(BaseModel):
     idade: Optional[int]
     matricula: str
     media: float
+
+
+class AlunoCriacaoSaida(AlunoSaida):
+    senha_provisoria_texto: Optional[str] = None
 
 
 # --------------------------------------------------------------------------
@@ -131,6 +136,22 @@ class LoginEntrada(BaseModel):
     senha: str = Field(min_length=1)
 
 
+class TrocaSenhaEntrada(BaseModel):
+    senha_atual: str = Field(min_length=1)
+    senha_nova: str = Field(min_length=8)
+
+    @field_validator("senha_nova")
+    @classmethod
+    def validar_senha(cls, senha):
+        if len(senha.encode("utf-8")) > 72:
+            raise ValueError("A senha não pode passar de 72 bytes em UTF-8")
+        return senha
+
+
+class SenhaProvisoriaSaida(BaseModel):
+    senha_provisoria_texto: str
+
+
 class TokenSaida(BaseModel):
     access_token: str
     token_type: str
@@ -157,6 +178,7 @@ class UsuarioSaida(BaseModel):
     email: str
     perfil: str
     aluno_id: Optional[int]
+    senha_provisoria: bool
 
 
 T = TypeVar("T")

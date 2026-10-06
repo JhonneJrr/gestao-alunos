@@ -3,7 +3,7 @@ from psycopg2.errors import ForeignKeyViolation, UniqueViolation
 
 import auth
 import db
-from schemas import LoginEntrada, TokenSaida, UsuarioEntrada, UsuarioSaida
+from schemas import LoginEntrada, TokenSaida, TrocaSenhaEntrada, UsuarioEntrada, UsuarioSaida
 
 router = APIRouter(tags=["auth"])
 
@@ -24,6 +24,14 @@ def login(dados: LoginEntrada):
 @router.get("/auth/me", response_model=UsuarioSaida)
 def quem_sou_eu(usuario=Depends(auth.usuario_atual)):
     return usuario
+
+
+@router.post("/auth/trocar-senha")
+def trocar_senha(dados: TrocaSenhaEntrada, usuario=Depends(auth.usuario_atual)):
+    if not auth.senha_confere(dados.senha_atual, usuario["senha_hash"]):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Senha atual incorreta")
+    db.trocar_senha(usuario["id"], auth.gerar_hash(dados.senha_nova))
+    return {"mensagem": "Senha alterada"}
 
 
 @router.post(

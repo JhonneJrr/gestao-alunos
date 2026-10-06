@@ -2,6 +2,7 @@
 
 import datetime
 import os
+import secrets
 
 import bcrypt
 import jwt
@@ -11,6 +12,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import db
 
 esquema = HTTPBearer(auto_error=False)  # auto_error=False: quem responde 401 somos nos
+
+
+def gerar_senha_provisoria():
+    caracteres = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+    return "".join(secrets.choice(caracteres) for _ in range(8))
 
 
 def gerar_hash(senha):
