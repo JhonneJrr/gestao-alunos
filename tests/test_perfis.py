@@ -610,3 +610,141 @@ def test_dashboard_calcula_so_disciplinas_e_matriculados_do_professor(cliente, e
     assert vazia.json() == {"total_alunos": 0, "total_disciplinas": 0, "media_turma": None,
                            "frequencia_media": None, "alunos_em_risco": [], "ranking": []}
     assert cliente.get("/dashboard", headers=escola).json()["total_alunos"] == 5
+
+
+def test_criacao_de_aviso_exige_destino_do_professor_e_grava_autor(cliente, escola, professor_a, professor_b, criar_aluno_logado):
+    _, headers_aluno = criar_aluno_logado()
+    dados = {"titulo": "Aviso", "mensagem": "Mensagem", "data": "2026-10-06"}
+    disciplina_a = professor_a["disciplina"]["id"]
+    disciplina_b = professor_b["disciplina"]["id"]
+    criado = cliente.post("/avisos", json={**dados, "disciplina_id": disciplina_a}, headers=professor_a["headers"])
+    assert criado.status_code == 201
+    aviso = criado.json()
+    assert aviso["disciplina_id"] == disciplina_a
+    assert aviso["disciplina_nome"] == "Disciplina A" and aviso["autor_nome"] == "Professor A"
+    salvo = db.consultar("SELECT * FROM avisos WHERE id = %s", (aviso["id"],), um=True)
+    assert salvo["autor_id"] == professor_a["usuario"]["id"] and salvo["disciplina_id"] == disciplina_a
+    for campos in ({}, {"disciplina_id": None}, {"disciplina_id": disciplina_b}):
+        negada = cliente.post("/avisos", json={**dados, **campos}, headers=professor_a["headers"])
+        assert negada.status_code == 403
+        assert negada.json()["detail"] == "Sem permissão para esta disciplina"
+    assert cliente.post("/avisos", json={**dados, "disciplina_id": "invalida"}, headers=professor_a["headers"]).status_code == 422
+    for headers in (escola, professor_a["headers"]):
+        inexistente = cliente.post("/avisos", json={**dados, "disciplina_id": 999}, headers=headers)
+        assert inexistente.status_code == 404 and inexistente.json()["detail"] == "Disciplina não encontrada"
+    assert cliente.post("/avisos", json={**dados, "disciplina_id": disciplina_a}, headers=headers_aluno).status_code == 403
+    assert cliente.get("/avisos", headers=escola).json()["total"] == 1
+    for campos, nome in (({}, None), ({"disciplina_id": disciplina_a}, "Disciplina A"), ({"disciplina_id": disciplina_b}, "Disciplina B")):
+        criado_escola = cliente.post("/avisos", json={**dados, **campos}, headers=escola)
+        assert criado_escola.status_code == 201
+        corpo = criado_escola.json()
+        assert corpo["disciplina_id"] == campos.get("disciplina_id") and corpo["disciplina_nome"] == nome
+        assert corpo["autor_nome"] == "Secretaria"
+        autor = db.consultar("SELECT autor_id FROM avisos WHERE id = %s", (corpo["id"],), um=True)
+        assert db.buscar_usuario(autor["autor_id"])["perfil"] == "escola"
+
+
+def test_avisos_listam_so_gerais_e_disciplinas_visiveis_com_busca_e_paginacao(cliente, escola, professor_a, professor_b, criar_aluno_logado):
+    aluno, headers_aluno = criar_aluno_logado()
+    _, headers_livre = criar_aluno_logado("Bia", "2", "bia@escola.com")
+    disciplina_a = professor_a["disciplina"]["id"]
+    disciplina_b = professor_b["disciplina"]["id"]
+    outra_a = db.inserir_disciplina("Disciplina A2", 40, professor_a["usuario"]["id"])["id"]
+    sem_professor = db.inserir_disciplina("Redes", 40)["id"]
+    db.matricular(aluno["id"], disciplina_a)
+    db.matricular(aluno["id"], sem_professor)
+    ids = []
+    for i, (disciplina_id, headers) in enumerate((
+        (None, escola), (disciplina_a, professor_a["headers"]), (disciplina_b, professor_b["headers"]),
+        (outra_a, escola), (sem_professor, escola),
+    ), 1):
+        dados = {"titulo": f"Aviso {i}", "mensagem": "Mensagem", "data": f"2026-10-0{i}"}
+        if disciplina_id is not None:
+            dados["disciplina_id"] = disciplina_id
+        criado = cliente.post("/avisos", json=dados, headers=headers)
+        assert criado.status_code == 201
+        ids.append(criado.json()["id"])
+    geral, aviso_a, aviso_b, aviso_a2, redes = ids
+    for headers, esperados, nomes, disciplinas in (
+        (escola, [redes, aviso_a2, aviso_b, aviso_a, geral], ["Secretaria", "Secretaria", "Professor B", "Professor A", "Secretaria"],
+         ["Redes", "Disciplina A2", "Disciplina B", "Disciplina A", None]),
+        (professor_a["headers"], [aviso_a2, aviso_a, geral], ["Secretaria", "Professor A", "Secretaria"],
+         ["Disciplina A2", "Disciplina A", None]),
+        (professor_b["headers"], [aviso_b, geral], ["Professor B", "Secretaria"], ["Disciplina B", None]),
+        (headers_aluno, [redes, aviso_a, geral], ["Secretaria", "Professor A", "Secretaria"], ["Redes", "Disciplina A", None]),
+        (headers_livre, [geral], ["Secretaria"], [None]),
+    ):
+        resposta = cliente.get("/avisos", headers=headers)
+        assert resposta.status_code == 200
+        corpo = resposta.json()
+        assert [item["id"] for item in corpo["itens"]] == esperados and corpo["total"] == len(esperados)
+        assert [item["autor_nome"] for item in corpo["itens"]] == nomes
+        assert [item["disciplina_nome"] for item in corpo["itens"]] == disciplinas
+        for pagina, aviso_id in enumerate(esperados, 1):
+            pagina_aviso = cliente.get(f"/avisos?q=AVISO&pagina={pagina}&tamanho=1", headers=headers)
+            assert pagina_aviso.status_code == 200
+            corpo = pagina_aviso.json()
+            assert [item["id"] for item in corpo["itens"]] == [aviso_id] and corpo["total"] == len(esperados)
+            assert corpo["pagina"] == pagina and corpo["tamanho"] == 1
+        alem = cliente.get(f"/avisos?pagina={len(esperados) + 1}&tamanho=1", headers=headers)
+        assert alem.status_code == 200
+        assert alem.json()["itens"] == [] and alem.json()["total"] == len(esperados)
+    for headers, esperados in ((professor_a["headers"], []), (professor_b["headers"], [aviso_b]),
+                              (headers_aluno, []), (escola, [aviso_b])):
+        busca = cliente.get("/avisos?q=aviso 3", headers=headers)
+        assert busca.status_code == 200
+        assert [item["id"] for item in busca.json()["itens"]] == esperados and busca.json()["total"] == len(esperados)
+    db.atualizar_disciplina(disciplina_a, professor_id=None)
+    db.atualizar_disciplina(outra_a, professor_id=None)
+    assert [item["id"] for item in cliente.get("/avisos", headers=professor_a["headers"]).json()["itens"]] == [geral]
+    db.desmatricular(aluno["id"], disciplina_a)
+    assert [item["id"] for item in cliente.get("/avisos", headers=headers_aluno).json()["itens"]] == [redes, geral]
+
+
+@pytest.mark.parametrize("metodo,codigo", [("PATCH", 200), ("DELETE", 204)])
+def test_aviso_so_autor_professor_ou_escola_altera(cliente, escola, professor_a, professor_b, criar_aluno_logado, metodo, codigo):
+    _, headers_aluno = criar_aluno_logado()
+    dados = {"titulo": "Aviso", "mensagem": "Mensagem", "data": "2026-10-06"}
+    avisos = []
+    for disciplina_id, headers in (
+        (professor_a["disciplina"]["id"], professor_a["headers"]),
+        (professor_b["disciplina"]["id"], professor_b["headers"]),
+        (None, escola), (professor_a["disciplina"]["id"], escola),
+    ):
+        corpo = {**dados, "disciplina_id": disciplina_id} if disciplina_id is not None else dados
+        criado = cliente.post("/avisos", json=corpo, headers=headers)
+        assert criado.status_code == 201
+        avisos.append(criado.json())
+    legado = db.inserir_aviso("Legado", "Mensagem", "2026-10-06")
+    avisos.append(legado)
+    argumentos = {"json": {"titulo": "Editado", "mensagem": "Nova mensagem", "data": "2026-10-07"}} if metodo == "PATCH" else {}
+    proprio = f"/avisos/{avisos[0]['id']}"
+    assert cliente.request(metodo, proprio, headers=headers_aluno, **argumentos).status_code == 403
+    # A autoria continua autorizando mesmo depois de remover o vinculo da disciplina.
+    db.atualizar_disciplina(professor_a["disciplina"]["id"], professor_id=None)
+    permitida = cliente.request(metodo, proprio, headers=professor_a["headers"], **argumentos)
+    assert permitida.status_code == codigo
+    if metodo == "PATCH":
+        assert permitida.json()["titulo"] == "Editado" and permitida.json()["mensagem"] == "Nova mensagem"
+        assert permitida.json()["data"] == "2026-10-07"
+        assert permitida.json()["disciplina_id"] == professor_a["disciplina"]["id"]
+        assert permitida.json()["disciplina_nome"] == "Disciplina A" and permitida.json()["autor_nome"] == "Professor A"
+    else:
+        assert db.consultar("SELECT * FROM avisos WHERE id = %s", (avisos[0]["id"],), um=True) is None
+    for aviso, autor_nome in zip(avisos[1:], ("Professor B", "Secretaria", "Secretaria", None)):
+        rota = f"/avisos/{aviso['id']}"
+        antes = db.consultar("SELECT * FROM avisos WHERE id = %s", (aviso["id"],), um=True)
+        negada = cliente.request(metodo, rota, headers=professor_a["headers"], **argumentos)
+        assert negada.status_code == 403 and negada.json()["detail"] == "Sem permissão"
+        assert db.consultar("SELECT * FROM avisos WHERE id = %s", (aviso["id"],), um=True) == antes
+        permitida_escola = cliente.request(metodo, rota, headers=escola, **argumentos)
+        assert permitida_escola.status_code == codigo
+        if metodo == "PATCH":
+            assert permitida_escola.json()["titulo"] == "Editado"
+            assert permitida_escola.json()["disciplina_id"] == antes["disciplina_id"]
+            assert permitida_escola.json()["autor_nome"] == autor_nome
+        else:
+            assert db.consultar("SELECT * FROM avisos WHERE id = %s", (aviso["id"],), um=True) is None
+    for headers in (escola, professor_a["headers"]):
+        inexistente = cliente.request(metodo, "/avisos/999", headers=headers, **argumentos)
+        assert inexistente.status_code == 404 and inexistente.json()["detail"] == "Aviso não encontrado"

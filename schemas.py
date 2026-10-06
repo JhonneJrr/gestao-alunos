@@ -366,6 +366,7 @@ class AvisoEntrada(BaseModel):
     titulo: str = Field(min_length=1, max_length=100)
     mensagem: str = Field(min_length=1)
     data: date
+    disciplina_id: Optional[int] = None
 
 
 class AvisoAtualizacao(BaseModel):
@@ -386,6 +387,8 @@ class AvisoAtualizacao(BaseModel):
 
 class AvisoSaida(AvisoEntrada):
     id: int
+    disciplina_nome: Optional[str] = None
+    autor_nome: Optional[str] = None
 
 
 # --------------------------------------------------------------------------

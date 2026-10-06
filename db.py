@@ -1013,26 +1013,51 @@ def linhas_frequencia_aluno(aluno_id):
 # AVISOS
 # --------------------------------------------------------------------------
 
-def inserir_aviso(titulo, mensagem, data):
+def inserir_aviso(titulo, mensagem, data, disciplina_id=None, autor_id=None):
+    if disciplina_id is not None or autor_id is not None:
+        return executar_retornando(
+            """INSERT INTO avisos (titulo, mensagem, data, disciplina_id, autor_id)
+               VALUES (%s, %s, %s, %s, %s)
+               RETURNING *, (SELECT nome FROM disciplinas WHERE id = avisos.disciplina_id) AS disciplina_nome,
+                            (SELECT nome FROM usuarios WHERE id = avisos.autor_id) AS autor_nome""",
+            (titulo, mensagem, data, disciplina_id, autor_id),
+        )
     return executar_retornando(
         "INSERT INTO avisos (titulo, mensagem, data) VALUES (%s, %s, %s) RETURNING *",
         (titulo, mensagem, data),
     )
 
 
-def listar_avisos(q=None, pagina=1, tamanho=10):
+def listar_avisos(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id=None):
     condicoes = []
     valores = []
+    if professor_id is not None:
+        condicoes.append("(disciplina_id IS NULL OR EXISTS (SELECT 1 FROM disciplinas d WHERE d.id = avisos.disciplina_id AND d.professor_id = %s))")
+        valores.append(professor_id)
+    if aluno_id is not None:
+        condicoes.append("(disciplina_id IS NULL OR EXISTS (SELECT 1 FROM matriculas m WHERE m.disciplina_id = avisos.disciplina_id AND m.aluno_id = %s))")
+        valores.append(aluno_id)
     if q is not None:
         condicoes.append("titulo ILIKE %s")
         valores.append(f"%{q}%")
-    return listar_paginado("avisos", condicoes, valores, "data DESC, id DESC", pagina, tamanho)
+    return listar_paginado(
+        """(SELECT a.*, d.nome AS disciplina_nome, u.nome AS autor_nome FROM avisos a
+            LEFT JOIN disciplinas d ON d.id = a.disciplina_id
+            LEFT JOIN usuarios u ON u.id = a.autor_id) AS avisos""",
+        condicoes, valores, "data DESC, id DESC", pagina, tamanho,
+    )
+
+
+def buscar_aviso(aviso_id):
+    return consultar("SELECT * FROM avisos WHERE id = %s", (aviso_id,), um=True)
 
 
 def atualizar_aviso(aviso_id, **campos):
     colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
     return executar_retornando(
-        f"UPDATE avisos SET {colunas} WHERE id = %s RETURNING *",
+        f"""UPDATE avisos SET {colunas} WHERE id = %s
+            RETURNING *, (SELECT nome FROM disciplinas WHERE id = avisos.disciplina_id) AS disciplina_nome,
+                         (SELECT nome FROM usuarios WHERE id = avisos.autor_id) AS autor_nome""",
         tuple(campos.values()) + (aviso_id,),
     )
 

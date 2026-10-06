@@ -23,7 +23,11 @@ def test_aluno_le_mas_nao_cria_nem_apaga(cliente, prof, criar_aluno_logado):
     assert criado.status_code == 201
     aviso = criado.json()
     assert cliente.get("/avisos", headers=headers_ana).status_code == 200
+    assert [item["id"] for item in cliente.get("/avisos", headers=headers_ana).json()["itens"]] == [aviso["id"]]
     assert cliente.post("/avisos", json={"titulo": "x", "mensagem": "y", "data": "2026-10-01"}, headers=headers_ana).status_code == 403
+    assert cliente.patch(f"/avisos/{aviso['id']}", json={"titulo": "Editado"}, headers=headers_ana).status_code == 403
+    editado = cliente.patch(f"/avisos/{aviso['id']}", json={"titulo": "Editado"}, headers=prof)
+    assert editado.status_code == 200 and editado.json()["titulo"] == "Editado"
     assert cliente.delete(f"/avisos/{aviso['id']}", headers=headers_ana).status_code == 403
     assert cliente.delete(f"/avisos/{aviso['id']}", headers=prof).status_code == 204
     assert cliente.get("/avisos").status_code == 401
@@ -40,3 +44,17 @@ def test_aviso_invalido_422(cliente, prof):
     assert cliente.post("/avisos", json={"titulo": "", "mensagem": "y", "data": "2026-10-01"}, headers=prof).status_code == 422
     assert cliente.post("/avisos", json={"titulo": "x", "mensagem": "y", "data": "ontem"}, headers=prof).status_code == 422
     assert _criar(cliente, prof, "ok", "2026-10-01").status_code == 201
+
+
+def test_atualizar_aviso_valida_campos_e_mantem_geral(cliente, prof):
+    criado = _criar(cliente, prof, "Geral", "2026-10-01")
+    assert criado.status_code == 201
+    aviso = criado.json()
+    assert aviso["disciplina_id"] is None and aviso["disciplina_nome"] is None and aviso["autor_nome"] == "Secretaria"
+    rota = f"/avisos/{aviso['id']}"
+    for campos in ({}, {"titulo": None}, {"mensagem": None}, {"data": None}, {"titulo": ""}, {"data": "ontem"}):
+        assert cliente.patch(rota, json=campos, headers=prof).status_code == 422
+    editado = cliente.patch(rota, json={"mensagem": "Editada"}, headers=prof)
+    assert editado.status_code == 200
+    assert editado.json()["mensagem"] == "Editada" and editado.json()["titulo"] == "Geral"
+    assert editado.json()["disciplina_id"] is None and editado.json()["autor_nome"] == "Secretaria"
