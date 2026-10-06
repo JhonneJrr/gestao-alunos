@@ -87,8 +87,9 @@ def test_migracao_de_esquema_antigo_preserva_dados():
         ALTER TABLE usuarios DROP COLUMN senha_provisoria;
         DROP TABLE semestres;
     """)
-    disciplina = db.inserir_disciplina("Python", 40)
-    outra = db.inserir_disciplina("Redes", 30)
+    inserir = "INSERT INTO disciplinas (nome, carga_horaria) VALUES (%s, %s) RETURNING *"
+    disciplina = db.executar_retornando(inserir, ("Python", 40))
+    outra = db.executar_retornando(inserir, ("Redes", 30))
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     usuario = db.inserir_usuario("ana@escola.com", "hash", "aluno", aluno["id"])
     db.matricular(aluno["id"], disciplina["id"])
@@ -127,7 +128,10 @@ def test_migracao_de_esquema_antigo_preserva_dados():
 
 
 def test_migracao_reutiliza_semestre_ativo(semestre):
-    disciplina = db.inserir_disciplina("Python", 40)
+    disciplina = db.executar_retornando(
+        "INSERT INTO disciplinas (nome, carga_horaria) VALUES (%s, %s) RETURNING *",
+        ("Python", 40),
+    )
     assert disciplina["semestre_id"] is None
     db.criar_tabelas()
     db.criar_tabelas()
@@ -213,3 +217,131 @@ def test_seed_cria_semestre_ativo_antes_das_disciplinas():
     assert ativo["fim"] == hoje + timedelta(days=120)
     assert db.consultar("SELECT * FROM semestres") == [ativo]
     assert db.contar_disciplinas() == 4
+
+
+def test_criar_semestre_pela_api(cliente, prof):
+    db.executar("DELETE FROM semestres")
+    lista = cliente.get("/semestres", headers=prof)
+    assert lista.status_code == 200
+    assert lista.json() == []
+    hoje = date.today()
+    dados = {"nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=120)).isoformat()}
+    resposta = cliente.post("/semestres", json=dados, headers=prof)
+    assert resposta.status_code == 201
+    criado = resposta.json()
+    assert criado == {**dados, "id": criado["id"], "encerrado_em": None}
+    ativo = db.semestre_ativo()
+    assert ativo["id"] == criado["id"]
+    assert ativo["nome"] == "Novo"
+    assert ativo["inicio"] == hoje
+    assert ativo["fim"] == hoje + timedelta(days=120)
+
+
+def test_segundo_semestre_ativo_da_409_e_lista_mais_recente_primeiro(cliente, prof, semestre):
+    hoje = date.today()
+    dados = {"nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=120)).isoformat()}
+    resposta = cliente.post("/semestres", json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Já existe um semestre ativo"}
+    assert db.semestre_ativo() == semestre
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    resposta = cliente.post("/semestres", json=dados, headers=prof)
+    assert resposta.status_code == 201
+    criado = resposta.json()
+    assert criado["nome"] == "Novo"
+    assert criado["encerrado_em"] is None
+    lista = cliente.get("/semestres", headers=prof)
+    assert lista.status_code == 200
+    itens = lista.json()
+    assert [item["id"] for item in itens] == [criado["id"], semestre["id"]]
+    assert itens[0] == criado
+    assert itens[1]["nome"] == semestre["nome"]
+    assert itens[1]["encerrado_em"] is not None
+
+
+@pytest.mark.parametrize("dias", [0, -1])
+def test_criar_semestre_rejeita_fim_igual_ou_anterior(cliente, prof, semestre, dias):
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    hoje = date.today()
+    dados = {"nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=dias)).isoformat()}
+    resposta = cliente.post("/semestres", json=dados, headers=prof)
+    assert resposta.status_code == 422
+    assert resposta.json()["detail"][0]["type"] == "value_error"
+    assert db.semestre_ativo() is None
+    dados["fim"] = (hoje + timedelta(days=1)).isoformat()
+    resposta = cliente.post("/semestres", json=dados, headers=prof)
+    assert resposta.status_code == 201
+    assert resposta.json()["inicio"] == dados["inicio"]
+    assert resposta.json()["fim"] == dados["fim"]
+
+
+def test_semestre_atual_404_sem_ativo_e_200_com_ativo(cliente, prof, semestre):
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    resposta = cliente.get("/semestres/atual", headers=prof)
+    assert resposta.status_code == 404
+    assert resposta.json() == {"detail": "Semestre ativo não encontrado"}
+    hoje = date.today()
+    dados = {"nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=120)).isoformat()}
+    criado = cliente.post("/semestres", json=dados, headers=prof)
+    assert criado.status_code == 201
+    resposta = cliente.get("/semestres/atual", headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == criado.json()
+
+
+@pytest.mark.parametrize("metodo, caminho", [
+    ("POST", "/semestres"),
+    ("GET", "/semestres"),
+    ("GET", "/semestres/atual"),
+])
+def test_aluno_nao_acessa_semestres(cliente, prof, criar_aluno_logado, semestre, metodo, caminho):
+    _, aluno_headers = criar_aluno_logado()
+    hoje = date.today()
+    argumentos = {}
+    if metodo == "POST":
+        db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+        argumentos["json"] = {
+            "nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=120)).isoformat(),
+        }
+    resposta = cliente.request(metodo, caminho, headers=aluno_headers, **argumentos)
+    assert resposta.status_code == 403
+    assert resposta.json() == {"detail": "Acesso restrito ao professor"}
+    resposta = cliente.request(metodo, caminho, headers=prof, **argumentos)
+    assert resposta.status_code == (201 if metodo == "POST" else 200)
+    if caminho == "/semestres" and metodo == "GET":
+        assert resposta.json()[0]["id"] == semestre["id"]
+    else:
+        assert resposta.json()["nome"] == ("Novo" if metodo == "POST" else semestre["nome"])
+
+
+def test_inserir_disciplina_exige_e_grava_semestre_ativo(semestre):
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    with pytest.raises(ValueError, match="^Crie um semestre antes$"):
+        db.inserir_disciplina("Python", 40)
+    assert db.consultar("SELECT * FROM disciplinas") == []
+    hoje = date.today()
+    novo = db.inserir_semestre("Novo", hoje, hoje + timedelta(days=120))
+    disciplina = db.inserir_disciplina("Python", 40)
+    assert disciplina["nome"] == "Python"
+    assert disciplina["carga_horaria"] == 40
+    assert disciplina["semestre_id"] == novo["id"]
+    assert db.buscar_disciplina(disciplina["id"])["semestre_id"] == novo["id"]
+
+
+def test_criar_disciplina_sem_semestre_da_409_e_com_semestre_grava_vinculo(cliente, prof, semestre):
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    dados = {"nome": "Python", "carga_horaria": 40}
+    resposta = cliente.post("/disciplinas", json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Crie um semestre antes"}
+    assert db.consultar("SELECT * FROM disciplinas") == []
+    hoje = date.today()
+    novo = cliente.post("/semestres", headers=prof, json={
+        "nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=120)).isoformat(),
+    })
+    assert novo.status_code == 201
+    resposta = cliente.post("/disciplinas", json=dados, headers=prof)
+    assert resposta.status_code == 201
+    assert resposta.json()["nome"] == "Python"
+    assert resposta.json()["carga_horaria"] == 40
+    assert db.buscar_disciplina(resposta.json()["id"])["semestre_id"] == novo.json()["id"]

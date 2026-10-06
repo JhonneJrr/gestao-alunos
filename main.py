@@ -25,6 +25,7 @@ from psycopg2.errors import UniqueViolation
 import auth
 import db
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
+from routers import semestres as rota_semestres
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida, Pagina
 
 app = FastAPI(title="Gestão de Alunos")
@@ -41,6 +42,7 @@ app.include_router(rota_avaliacoes.router)
 app.include_router(rota_frequencia.router)
 app.include_router(rota_avisos.router)
 app.include_router(rota_dashboard.router)
+app.include_router(rota_semestres.router)
 
 professor = [Depends(auth.exige_professor)]
 
@@ -108,6 +110,8 @@ def criar_disciplina(disciplina: DisciplinaEntrada):
         return db.inserir_disciplina(disciplina.nome, disciplina.carga_horaria)
     except UniqueViolation:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
+    except ValueError as erro:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(erro))
 
 
 @app.get("/disciplinas", response_model=Pagina[DisciplinaSaida], dependencies=[Depends(auth.usuario_atual)])

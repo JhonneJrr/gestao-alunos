@@ -278,6 +278,10 @@ def semestre_ativo():
     return consultar("SELECT * FROM semestres WHERE encerrado_em IS NULL", um=True)
 
 
+def listar_semestres():
+    return consultar("SELECT * FROM semestres ORDER BY id DESC")
+
+
 # --------------------------------------------------------------------------
 # CRUD de ALUNOS
 # --------------------------------------------------------------------------
@@ -360,15 +364,18 @@ def excluir_aluno(aluno_id):
 # --------------------------------------------------------------------------
 
 def inserir_disciplina(nome, carga_horaria):
+    ativo = semestre_ativo()
+    if ativo is None:
+        raise ValueError("Crie um semestre antes")
     conexao = conectar()
     cursor = conexao.cursor()
     cursor.execute(
         """
-        INSERT INTO disciplinas (nome, carga_horaria)
-        VALUES (%s, %s)
+        INSERT INTO disciplinas (nome, carga_horaria, semestre_id)
+        VALUES (%s, %s, %s)
         RETURNING *
         """,
-        (nome, carga_horaria),
+        (nome, carga_horaria, ativo["id"]),
     )
     disciplina = cursor.fetchone()
     conexao.commit()

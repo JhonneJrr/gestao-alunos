@@ -13,9 +13,9 @@ Boas práticas que você deve aplicar:
   - Campos sensíveis (ex.: senha) podem entrar, mas NUNCA sair.
 """
 
-from datetime import date
+from datetime import date, datetime
 from typing import Generic, List, Literal, Optional, TypeVar
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # --------------------------------------------------------------------------
@@ -56,6 +56,27 @@ class DisciplinaSaida(BaseModel):
     id: int
     nome: str
     carga_horaria: int
+
+
+# --------------------------------------------------------------------------
+# SEMESTRES
+# --------------------------------------------------------------------------
+
+class SemestreEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=40)
+    inicio: date
+    fim: date
+
+    @model_validator(mode="after")
+    def validar_datas(self):
+        if self.fim <= self.inicio:
+            raise ValueError("O fim deve ser depois do início")
+        return self
+
+
+class SemestreSaida(SemestreEntrada):
+    id: int
+    encerrado_em: Optional[datetime]
 
 
 # --------------------------------------------------------------------------
