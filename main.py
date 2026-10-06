@@ -27,7 +27,7 @@ import db
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
-from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida, Pagina
+from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina
 
 app = FastAPI(title="Gestão de Alunos")
 
@@ -90,11 +90,16 @@ def buscar_aluno(aluno_id: int):
 
 @app.patch("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=professor)
 def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
+    campos = aluno.model_dump(exclude_unset=True)
+    if not campos:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Informe ao menos um campo")
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
 
-    campos = aluno.model_dump(exclude_unset=True)
-    return db.atualizar_aluno(aluno_id, **campos)
+    try:
+        return db.atualizar_aluno(aluno_id, **campos)
+    except UniqueViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
 
 
 @app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
@@ -128,6 +133,16 @@ def alunos_da_disciplina(disciplina_id: int):
     return db.alunos_da_disciplina(disciplina_id)
 
 
+@app.patch("/disciplinas/{disciplina_id}", response_model=DisciplinaSaida, dependencies=professor)
+def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
+    if db.buscar_disciplina(disciplina_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    try:
+        return db.atualizar_disciplina(disciplina_id, **disciplina.model_dump(exclude_unset=True))
+    except UniqueViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
+
+
 @app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_disciplina(disciplina_id: int):
     excluido = db.excluir_disciplina(disciplina_id)
@@ -146,6 +161,16 @@ def matricular(aluno_id: int, disciplina_id: int):
 
     db.matricular(aluno_id, disciplina_id)
     return {"mensagem": "Matrícula realizada"}
+
+
+@app.delete("/alunos/{aluno_id}/matricular/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
+def desmatricular(aluno_id: int, disciplina_id: int):
+    try:
+        excluido = db.desmatricular(aluno_id, disciplina_id)
+    except ValueError as erro:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(erro))
+    if not excluido:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não matriculado")
 
 
 @app.get("/alunos/{aluno_id}/disciplinas", response_model=List[DisciplinaSaida], dependencies=[Depends(auth.pode_ver_aluno)])

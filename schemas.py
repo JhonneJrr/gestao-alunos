@@ -32,6 +32,7 @@ class AlunoEntrada(BaseModel):
 class AlunoAtualizacao(BaseModel):
     nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
     idade: Optional[int] = Field(default=None, ge=0, le=120)
+    matricula: Optional[str] = Field(default=None, min_length=1, max_length=20)
     media: Optional[float] = Field(default=None, ge=0, le=10)
 
 
@@ -50,6 +51,17 @@ class AlunoSaida(BaseModel):
 class DisciplinaEntrada(BaseModel):
     nome: str = Field(min_length=1, max_length=100)
     carga_horaria: int = Field(gt=0)
+
+
+class DisciplinaAtualizacao(BaseModel):
+    nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    carga_horaria: Optional[int] = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validar_campos(self):
+        if not self.model_dump(exclude_unset=True):
+            raise ValueError("Informe ao menos um campo")
+        return self
 
 
 class DisciplinaSaida(BaseModel):
@@ -284,6 +296,18 @@ class AvisoEntrada(BaseModel):
     titulo: str = Field(min_length=1, max_length=100)
     mensagem: str = Field(min_length=1)
     data: date
+
+
+class AvisoAtualizacao(BaseModel):
+    titulo: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    mensagem: Optional[str] = Field(default=None, min_length=1)
+    data: Optional[date] = None
+
+    @model_validator(mode="after")
+    def validar_campos(self):
+        if not self.model_dump(exclude_unset=True):
+            raise ValueError("Informe ao menos um campo")
+        return self
 
 
 class AvisoSaida(AvisoEntrada):

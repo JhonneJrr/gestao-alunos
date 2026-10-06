@@ -67,6 +67,12 @@ def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada):
     db.lancar_nota(avaliacao_id, aluno_id, dados.valor)
 
 
+@router.delete("/avaliacoes/{avaliacao_id}/notas/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
+def apagar_nota(avaliacao_id: int, aluno_id: int):
+    if not db.apagar_nota(avaliacao_id, aluno_id):
+        raise _nao_encontrado("Nota não encontrada")
+
+
 @router.get("/alunos/{aluno_id}/boletim", response_model=List[BoletimDaMateria], dependencies=[Depends(auth.pode_ver_aluno)])
 def boletim(aluno_id: int):
     if db.buscar_aluno(aluno_id) is None:

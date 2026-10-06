@@ -399,21 +399,23 @@ def buscar_aluno(aluno_id):
 
 def atualizar_aluno(aluno_id, **campos):
     conexao = conectar()
-    cursor = conexao.cursor()
+    try:
+        cursor = conexao.cursor()
 
-    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-    valores = list(campos.values())
-    valores.append(aluno_id)
+        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+        valores = list(campos.values())
+        valores.append(aluno_id)
 
-    cursor.execute(
-        f"UPDATE alunos SET {colunas} WHERE id = %s RETURNING *",
-        valores,
-    )
-    aluno = cursor.fetchone()
-    conexao.commit()
-    cursor.close()
-    conexao.close()
-    return aluno
+        cursor.execute(
+            f"UPDATE alunos SET {colunas} WHERE id = %s RETURNING *",
+            valores,
+        )
+        aluno = cursor.fetchone()
+        conexao.commit()
+        cursor.close()
+        return aluno
+    finally:
+        conexao.close()
 
 
 def excluir_aluno(aluno_id):
@@ -471,6 +473,14 @@ def buscar_disciplina(disciplina_id):
     return disciplina
 
 
+def atualizar_disciplina(disciplina_id, **campos):
+    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+    return executar_retornando(
+        f"UPDATE disciplinas SET {colunas} WHERE id = %s RETURNING *",
+        tuple(campos.values()) + (disciplina_id,),
+    )
+
+
 def excluir_disciplina(disciplina_id):
     conexao = conectar()
     try:
@@ -505,6 +515,41 @@ def matricular(aluno_id, disciplina_id):
     conexao.commit()
     cursor.close()
     conexao.close()
+
+
+def desmatricular(aluno_id, disciplina_id):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "SELECT id FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s",
+            (aluno_id, disciplina_id),
+        )
+        if cursor.fetchone() is None:
+            return False
+        cursor.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                WHERE n.aluno_id = %s AND a.disciplina_id = %s
+            ) OR EXISTS (
+                SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
+                WHERE p.aluno_id = %s AND a.disciplina_id = %s
+            ) AS tem_historico
+            """,
+            (aluno_id, disciplina_id, aluno_id, disciplina_id),
+        )
+        if cursor.fetchone()["tem_historico"]:
+            raise ValueError("aluno já tem notas ou frequência")
+        cursor.execute(
+            "DELETE FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s",
+            (aluno_id, disciplina_id),
+        )
+        excluido = cursor.rowcount > 0
+        conexao.commit()
+        return excluido
+    finally:
+        conexao.close()
 
 
 def alunos_da_disciplina(disciplina_id):
@@ -636,6 +681,23 @@ def lancar_nota(avaliacao_id, aluno_id, valor):
         )
         _recalcular_media(cursor, aluno_id)
         conexao.commit()
+    finally:
+        conexao.close()
+
+
+def apagar_nota(avaliacao_id, aluno_id):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "DELETE FROM notas WHERE avaliacao_id = %s AND aluno_id = %s",
+            (avaliacao_id, aluno_id),
+        )
+        excluido = cursor.rowcount > 0
+        if excluido:
+            _recalcular_media(cursor, aluno_id)
+        conexao.commit()
+        return excluido
     finally:
         conexao.close()
 
@@ -837,6 +899,14 @@ def listar_avisos(q=None, pagina=1, tamanho=10):
         condicoes.append("titulo ILIKE %s")
         valores.append(f"%{q}%")
     return listar_paginado("avisos", condicoes, valores, "data DESC, id DESC", pagina, tamanho)
+
+
+def atualizar_aviso(aviso_id, **campos):
+    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+    return executar_retornando(
+        f"UPDATE avisos SET {colunas} WHERE id = %s RETURNING *",
+        tuple(campos.values()) + (aviso_id,),
+    )
 
 
 def excluir_aviso(aviso_id):
