@@ -287,6 +287,33 @@ def buscar_semestre(semestre_id):
     return consultar("SELECT * FROM semestres WHERE id = %s", (semestre_id,), um=True)
 
 
+def encerrar_semestre(semestre_id):
+    return executar_retornando(
+        "UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s AND encerrado_em IS NULL RETURNING *",
+        (semestre_id,),
+    )
+
+
+def linhas_resumo_semestre(semestre_id):
+    return consultar(
+        """
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, m.aluno_id,
+               (SELECT SUM(n.valor * a.peso)::float / SUM(a.peso)
+                FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                WHERE a.disciplina_id = d.id AND n.aluno_id = m.aluno_id) AS media,
+               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id
+                AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
+               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
+                WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
+        FROM disciplinas d
+        LEFT JOIN matriculas m ON m.disciplina_id = d.id
+        WHERE d.semestre_id = %s
+        ORDER BY d.id, m.aluno_id
+        """,
+        (semestre_id,),
+    )
+
+
 # --------------------------------------------------------------------------
 # GRADE
 # --------------------------------------------------------------------------

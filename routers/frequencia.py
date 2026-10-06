@@ -9,6 +9,7 @@ from psycopg2.errors import ForeignKeyViolation
 import auth
 import db
 import regras
+from routers.semestres import exigir_semestre_aberto
 from schemas import AlunoComFrequencia, AulaSaida, ChamadaEntrada, FrequenciaDaMateria, PresencaItem
 
 router = APIRouter(tags=["frequencia"])
@@ -24,10 +25,7 @@ def _exige_disciplina(disciplina_id):
 
 @router.put("/disciplinas/{disciplina_id}/chamada", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada):
-    disciplina = _exige_disciplina(disciplina_id)
-    semestre = db.buscar_semestre(disciplina["semestre_id"])
-    if semestre["encerrado_em"] is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    exigir_semestre_aberto(disciplina_id)
     aula = db.buscar_aula_do_dia(disciplina_id, dados.data)
     if aula is not None and aula["status"] == "cancelada":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aula cancelada")

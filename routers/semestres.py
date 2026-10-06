@@ -5,10 +5,21 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
+import regras
 from schemas import GradeEntrada, GradeItem, GradeSaida, SemestreEntrada, SemestreSaida
 
 router = APIRouter(tags=["semestres"])
 professor = [Depends(auth.exige_professor)]
+
+
+def exigir_semestre_aberto(disciplina_id):
+    disciplina = db.buscar_disciplina(disciplina_id)
+    if disciplina is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    semestre = db.buscar_semestre(disciplina["semestre_id"])
+    if semestre["encerrado_em"] is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    return semestre
 
 
 @router.post(
@@ -35,14 +46,45 @@ def semestre_atual():
     return ativo
 
 
+@router.post("/semestres/{semestre_id}/encerrar", response_model=SemestreSaida, dependencies=professor)
+def encerrar_semestre(semestre_id: int):
+    if db.buscar_semestre(semestre_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Semestre não encontrado")
+    encerrado = db.encerrar_semestre(semestre_id)
+    if encerrado is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    return encerrado
+
+
+@router.get("/semestres/{semestre_id}/resumo", dependencies=professor)
+def resumo_semestre(semestre_id: int):
+    if db.buscar_semestre(semestre_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Semestre não encontrado")
+    disciplinas = {}
+    for linha in db.linhas_resumo_semestre(semestre_id):
+        resumo = disciplinas.setdefault(linha["d_id"], {
+            "disciplina": {"id": linha["d_id"], "nome": linha["d_nome"], "carga_horaria": linha["carga_horaria"]},
+            "total_alunos": 0, "medias": [], "percentuais": [], "aprovados": 0, "reprovados": 0,
+        })
+        if linha["aluno_id"] is not None:
+            percentual = regras.percentual(linha["presentes"], linha["aulas"])
+            resumo["total_alunos"] += 1
+            resumo["medias"].append(linha["media"])
+            resumo["percentuais"].append(percentual)
+            aprovado = regras.aprovado(linha["media"], percentual)
+            if aprovado is True:
+                resumo["aprovados"] += 1
+            elif aprovado is False:
+                resumo["reprovados"] += 1
+    for resumo in disciplinas.values():
+        resumo["media_turma"] = regras.media_simples(resumo.pop("medias"))
+        resumo["frequencia_media"] = regras.media_simples(resumo.pop("percentuais"))
+    return list(disciplinas.values())
+
+
 @router.put("/disciplinas/{disciplina_id}/grade", response_model=GradeSaida, dependencies=professor)
 def salvar_grade(disciplina_id: int, dados: GradeEntrada):
-    disciplina = db.buscar_disciplina(disciplina_id)
-    if disciplina is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
-    semestre = db.buscar_semestre(disciplina["semestre_id"])
-    if semestre["encerrado_em"] is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    exigir_semestre_aberto(disciplina_id)
     aulas_geradas = db.salvar_grade(disciplina_id, [item.model_dump() for item in dados.itens])
     return {"itens": db.listar_grade(disciplina_id), "aulas_geradas": aulas_geradas}
 

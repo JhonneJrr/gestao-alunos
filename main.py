@@ -27,6 +27,7 @@ import db
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
+from routers.semestres import exigir_semestre_aberto
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
 app = FastAPI(title="Gestão de Alunos")
@@ -152,8 +153,7 @@ def alunos_da_disciplina(disciplina_id: int):
 
 @app.patch("/disciplinas/{disciplina_id}", response_model=DisciplinaSaida, dependencies=professor)
 def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
-    if db.buscar_disciplina(disciplina_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    exigir_semestre_aberto(disciplina_id)
     try:
         return db.atualizar_disciplina(disciplina_id, **disciplina.model_dump(exclude_unset=True))
     except UniqueViolation:
@@ -162,6 +162,7 @@ def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
 
 @app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_disciplina(disciplina_id: int):
+    exigir_semestre_aberto(disciplina_id)
     excluido = db.excluir_disciplina(disciplina_id)
     if not excluido:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
@@ -173,8 +174,7 @@ def excluir_disciplina(disciplina_id: int):
 def matricular(aluno_id: int, disciplina_id: int):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
-    if db.buscar_disciplina(disciplina_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    exigir_semestre_aberto(disciplina_id)
 
     db.matricular(aluno_id, disciplina_id)
     return {"mensagem": "Matrícula realizada"}
@@ -182,6 +182,7 @@ def matricular(aluno_id: int, disciplina_id: int):
 
 @app.delete("/alunos/{aluno_id}/matricular/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def desmatricular(aluno_id: int, disciplina_id: int):
+    exigir_semestre_aberto(disciplina_id)
     try:
         excluido = db.desmatricular(aluno_id, disciplina_id)
     except ValueError as erro:

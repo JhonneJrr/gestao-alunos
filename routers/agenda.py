@@ -6,6 +6,7 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
+from routers.semestres import exigir_semestre_aberto
 from schemas import AgendaDiaMes, AgendaItem, AulaAtualizacao, AulaDetalheSaida, AulaEntrada
 
 router = APIRouter(tags=["agenda"])
@@ -37,12 +38,7 @@ def agenda_do_mes(mes: str = Query(pattern=r"^[0-9]{4}-(?:0[1-9]|1[0-2])$")):
     status_code=status.HTTP_201_CREATED, dependencies=professor,
 )
 def criar_aula(disciplina_id: int, dados: AulaEntrada):
-    disciplina = db.buscar_disciplina(disciplina_id)
-    if disciplina is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
-    semestre = db.buscar_semestre(disciplina["semestre_id"])
-    if semestre["encerrado_em"] is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    semestre = exigir_semestre_aberto(disciplina_id)
     if not semestre["inicio"] <= dados.data <= semestre["fim"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Data fora do semestre")
     try:
@@ -56,10 +52,7 @@ def atualizar_aula(aula_id: int, dados: AulaAtualizacao):
     aula = db.buscar_aula(aula_id)
     if aula is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aula não encontrada")
-    disciplina = db.buscar_disciplina(aula["disciplina_id"])
-    semestre = db.buscar_semestre(disciplina["semestre_id"])
-    if semestre["encerrado_em"] is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    exigir_semestre_aberto(aula["disciplina_id"])
     campos = dados.model_dump(exclude_unset=True)
     if "data" in campos and campos["data"] != aula["data"]:
         if db.presencas_do_dia(aula["disciplina_id"], aula["data"]):

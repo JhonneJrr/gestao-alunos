@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 import auth
 import db
 import regras
+from routers.semestres import exigir_semestre_aberto
 from schemas import (
     AvaliacaoEntrada, AvaliacaoPendente, AvaliacaoSaida, BoletimDaMateria, NotaEntrada,
 )
@@ -24,6 +25,7 @@ def _nao_encontrado(texto):
     status_code=status.HTTP_201_CREATED, dependencies=professor,
 )
 def criar_avaliacao(disciplina_id: int, dados: AvaliacaoEntrada):
+    exigir_semestre_aberto(disciplina_id)
     resultado = db.inserir_avaliacao_se_couber(disciplina_id, dados.nome, dados.peso)
     if resultado is None:
         raise _nao_encontrado("Disciplina não encontrada")
@@ -48,6 +50,10 @@ def listar_avaliacoes(disciplina_id: int):
 
 @router.delete("/avaliacoes/{avaliacao_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_avaliacao(avaliacao_id: int):
+    avaliacao = db.buscar_avaliacao(avaliacao_id)
+    if avaliacao is None:
+        raise _nao_encontrado("Avaliação não encontrada")
+    exigir_semestre_aberto(avaliacao["disciplina_id"])
     if db.excluir_avaliacao(avaliacao_id) == 0:
         if db.buscar_avaliacao(avaliacao_id) is None:
             raise _nao_encontrado("Avaliação não encontrada")
@@ -62,6 +68,7 @@ def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada):
     avaliacao = db.buscar_avaliacao(avaliacao_id)
     if avaliacao is None:
         raise _nao_encontrado("Avaliação não encontrada")
+    exigir_semestre_aberto(avaliacao["disciplina_id"])
     if db.buscar_aluno(aluno_id) is None:
         raise _nao_encontrado("Aluno não encontrado")
     if not db.aluno_matriculado(aluno_id, avaliacao["disciplina_id"]):
@@ -71,6 +78,10 @@ def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada):
 
 @router.delete("/avaliacoes/{avaliacao_id}/notas/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def apagar_nota(avaliacao_id: int, aluno_id: int):
+    avaliacao = db.buscar_avaliacao(avaliacao_id)
+    if avaliacao is None:
+        raise _nao_encontrado("Nota não encontrada")
+    exigir_semestre_aberto(avaliacao["disciplina_id"])
     if not db.apagar_nota(avaliacao_id, aluno_id):
         raise _nao_encontrado("Nota não encontrada")
 
