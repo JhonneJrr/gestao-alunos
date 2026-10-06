@@ -24,7 +24,8 @@ def _nao_encontrado(texto):
     "/disciplinas/{disciplina_id}/avaliacoes", response_model=AvaliacaoSaida,
     status_code=status.HTTP_201_CREATED, dependencies=professor,
 )
-def criar_avaliacao(disciplina_id: int, dados: AvaliacaoEntrada):
+def criar_avaliacao(disciplina_id: int, dados: AvaliacaoEntrada, usuario=Depends(auth.exige_equipe)):
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     exigir_semestre_aberto(disciplina_id)
     resultado = db.inserir_avaliacao_se_couber(disciplina_id, dados.nome, dados.peso)
     if resultado is None:
@@ -40,19 +41,21 @@ def criar_avaliacao(disciplina_id: int, dados: AvaliacaoEntrada):
 
 @router.get(
     "/disciplinas/{disciplina_id}/avaliacoes", response_model=List[AvaliacaoSaida],
-    dependencies=[Depends(auth.usuario_atual)],
+    dependencies=professor,
 )
-def listar_avaliacoes(disciplina_id: int):
+def listar_avaliacoes(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
     if db.buscar_disciplina(disciplina_id) is None:
         raise _nao_encontrado("Disciplina não encontrada")
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     return db.listar_avaliacoes(disciplina_id)
 
 
 @router.delete("/avaliacoes/{avaliacao_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
-def excluir_avaliacao(avaliacao_id: int):
+def excluir_avaliacao(avaliacao_id: int, usuario=Depends(auth.exige_equipe)):
     avaliacao = db.buscar_avaliacao(avaliacao_id)
     if avaliacao is None:
         raise _nao_encontrado("Avaliação não encontrada")
+    auth.exigir_professor_da_disciplina(avaliacao["disciplina_id"], usuario)
     exigir_semestre_aberto(avaliacao["disciplina_id"])
     if db.excluir_avaliacao(avaliacao_id) == 0:
         if db.buscar_avaliacao(avaliacao_id) is None:
@@ -64,10 +67,11 @@ def excluir_avaliacao(avaliacao_id: int):
 
 
 @router.put("/avaliacoes/{avaliacao_id}/notas/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
-def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada):
+def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada, usuario=Depends(auth.exige_equipe)):
     avaliacao = db.buscar_avaliacao(avaliacao_id)
     if avaliacao is None:
         raise _nao_encontrado("Avaliação não encontrada")
+    auth.exigir_professor_da_disciplina(avaliacao["disciplina_id"], usuario)
     exigir_semestre_aberto(avaliacao["disciplina_id"])
     if db.buscar_aluno(aluno_id) is None:
         raise _nao_encontrado("Aluno não encontrado")
@@ -77,10 +81,11 @@ def lancar_nota(avaliacao_id: int, aluno_id: int, dados: NotaEntrada):
 
 
 @router.delete("/avaliacoes/{avaliacao_id}/notas/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
-def apagar_nota(avaliacao_id: int, aluno_id: int):
+def apagar_nota(avaliacao_id: int, aluno_id: int, usuario=Depends(auth.exige_equipe)):
     avaliacao = db.buscar_avaliacao(avaliacao_id)
     if avaliacao is None:
         raise _nao_encontrado("Nota não encontrada")
+    auth.exigir_professor_da_disciplina(avaliacao["disciplina_id"], usuario)
     exigir_semestre_aberto(avaliacao["disciplina_id"])
     if not db.apagar_nota(avaliacao_id, aluno_id):
         raise _nao_encontrado("Nota não encontrada")
@@ -116,11 +121,12 @@ def boletim_csv(aluno_id: int):
 
 
 @router.get("/avaliacoes/pendentes", response_model=List[AvaliacaoPendente], dependencies=professor)
-def avaliacoes_pendentes():
+def avaliacoes_pendentes(usuario=Depends(auth.exige_equipe)):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
     return [
         {
             "disciplina": {"id": l["d_id"], "nome": l["d_nome"], "carga_horaria": l["carga_horaria"]},
             "avaliacao": {"id": l["a_id"], "disciplina_id": l["d_id"], "nome": l["a_nome"], "peso": l["peso"]},
         }
-        for l in db.avaliacoes_pendentes()
+        for l in db.avaliacoes_pendentes(professor_id)
     ]

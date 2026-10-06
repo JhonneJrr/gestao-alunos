@@ -14,18 +14,20 @@ professor = [Depends(auth.exige_equipe)]
 
 
 @router.get("/agenda", response_model=List[AgendaItem], dependencies=professor)
-def agenda_do_dia(data: date):
-    return db.agenda_do_dia(data)
+def agenda_do_dia(data: date, usuario=Depends(auth.exige_equipe)):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    return db.agenda_do_dia(data, professor_id)
 
 
 @router.get("/agenda/mes", response_model=List[AgendaDiaMes], dependencies=professor)
-def agenda_do_mes(mes: str = Query(pattern=r"^[0-9]{4}-(?:0[1-9]|1[0-2])$")):
+def agenda_do_mes(mes: str = Query(pattern=r"^[0-9]{4}-(?:0[1-9]|1[0-2])$"), usuario=Depends(auth.exige_equipe)):
     try:
         inicio = date.fromisoformat(f"{mes}-01")
     except ValueError:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Mês inválido")
     dias = []
-    for linha in db.agenda_do_mes(inicio):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    for linha in db.agenda_do_mes(inicio, professor_id):
         data = linha.pop("data")
         if not dias or dias[-1]["data"] != data:
             dias.append({"data": data, "aulas": []})
@@ -37,7 +39,8 @@ def agenda_do_mes(mes: str = Query(pattern=r"^[0-9]{4}-(?:0[1-9]|1[0-2])$")):
     "/disciplinas/{disciplina_id}/aulas", response_model=AulaDetalheSaida,
     status_code=status.HTTP_201_CREATED, dependencies=professor,
 )
-def criar_aula(disciplina_id: int, dados: AulaEntrada):
+def criar_aula(disciplina_id: int, dados: AulaEntrada, usuario=Depends(auth.exige_equipe)):
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     semestre = exigir_semestre_aberto(disciplina_id)
     if not semestre["inicio"] <= dados.data <= semestre["fim"]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Data fora do semestre")
@@ -48,10 +51,11 @@ def criar_aula(disciplina_id: int, dados: AulaEntrada):
 
 
 @router.patch("/aulas/{aula_id}", response_model=AulaDetalheSaida, dependencies=professor)
-def atualizar_aula(aula_id: int, dados: AulaAtualizacao):
+def atualizar_aula(aula_id: int, dados: AulaAtualizacao, usuario=Depends(auth.exige_equipe)):
     aula = db.buscar_aula(aula_id)
     if aula is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aula não encontrada")
+    auth.exigir_professor_da_disciplina(aula["disciplina_id"], usuario)
     exigir_semestre_aberto(aula["disciplina_id"])
     campos = dados.model_dump(exclude_unset=True)
     if campos.get("status") == "cancelada" or ("data" in campos and campos["data"] != aula["data"]):

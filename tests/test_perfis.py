@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pytest
 from fastapi import HTTPException
 
@@ -428,3 +430,183 @@ def test_semestre_atual_aberto_a_todos_os_autenticados(cliente, escola, professo
         resposta = cliente.get("/semestres/atual", headers=headers)
         assert resposta.status_code == 404
         assert resposta.json()["detail"] == "Semestre ativo não encontrado"
+
+
+@pytest.mark.parametrize("metodo, rota, dados, codigo", [
+    ("POST", "/disciplinas/{disciplina_id}/aulas", "extra", 201),
+    ("PATCH", "/aulas/{aula_id}", "cancelar", 200),
+    ("PATCH", "/aulas/{aula_id}", "remarcar", 200),
+    ("PUT", "/disciplinas/{disciplina_id}/chamada", "chamada", 204),
+    ("GET", "/disciplinas/{disciplina_id}/chamada", "dia", 200),
+    ("GET", "/disciplinas/{disciplina_id}/aulas", None, 200),
+    ("GET", "/disciplinas/{disciplina_id}/frequencia", None, 200),
+    ("GET", "/disciplinas/{disciplina_id}/frequencia.csv", None, 200),
+    ("POST", "/disciplinas/{disciplina_id}/avaliacoes", "avaliacao", 201),
+    ("GET", "/disciplinas/{disciplina_id}/avaliacoes", None, 200),
+    ("DELETE", "/avaliacoes/{avaliacao_id}", None, 204),
+    ("PUT", "/avaliacoes/{avaliacao_id}/notas/{aluno_id}", "nota", 204),
+    ("DELETE", "/avaliacoes/{avaliacao_id}/notas/{aluno_id}", None, 204),
+])
+def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, professor_b, criar_aluno_logado, metodo, rota, dados, codigo):
+    aluno, headers_aluno = criar_aluno_logado()
+    hoje = date.today()
+    recursos = []
+    for professor in (professor_a, professor_b):
+        disciplina_id = professor["disciplina"]["id"]
+        db.matricular(aluno["id"], disciplina_id)
+        aula = db.inserir_aula(disciplina_id, hoje)
+        avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 40)
+        if "notas" in rota and metodo == "DELETE":
+            db.lancar_nota(avaliacao["id"], aluno["id"], 7)
+        if metodo == "GET":
+            db.registrar_chamada(disciplina_id, hoje, [{"aluno_id": aluno["id"], "presente": True}])
+        recursos.append({"disciplina_id": disciplina_id, "aula_id": aula["id"],
+                         "avaliacao_id": avaliacao["id"], "aluno_id": aluno["id"]})
+    argumentos = {
+        None: {},
+        "extra": {"json": {"data": (hoje + timedelta(days=1)).isoformat()}},
+        "cancelar": {"json": {"status": "cancelada"}},
+        "remarcar": {"json": {"data": (hoje + timedelta(days=1)).isoformat()}},
+        "chamada": {"json": {"data": hoje.isoformat(), "presencas": [{"aluno_id": aluno["id"], "presente": True}]}},
+        "dia": {"params": {"data": hoje.isoformat()}},
+        "avaliacao": {"json": {"nome": "P2", "peso": 20}},
+        "nota": {"json": {"valor": 8}},
+    }[dados]
+    propria = rota.format(**recursos[0])
+    outra = rota.format(**recursos[1])
+    permitida = cliente.request(metodo, propria, headers=professor_a["headers"], **argumentos)
+    assert permitida.status_code == codigo
+    antes = {tabela: db.consultar(f"SELECT * FROM {tabela} ORDER BY 1, 2")
+             for tabela in ("aulas", "presencas", "avaliacoes", "notas")}
+    negada = cliente.request(metodo, outra, headers=professor_a["headers"], **argumentos)
+    assert negada.status_code == 403
+    assert negada.json()["detail"] == "Sem permissão para esta disciplina"
+    assert cliente.request(metodo, outra, headers=headers_aluno, **argumentos).status_code == 403
+    assert {tabela: db.consultar(f"SELECT * FROM {tabela} ORDER BY 1, 2") for tabela in antes} == antes
+    permitida_escola = cliente.request(metodo, outra, headers=escola, **argumentos)
+    assert permitida_escola.status_code == codigo
+    if metodo == "GET":
+        for resposta, recurso in ((permitida, recursos[0]), (permitida_escola, recursos[1])):
+            if rota.endswith("/chamada"):
+                assert resposta.json() == [{"aluno_id": aluno["id"], "presente": True}]
+            elif rota.endswith("/aulas"):
+                assert [item["id"] for item in resposta.json()] == [recurso["aula_id"]]
+            elif rota.endswith("/frequencia"):
+                assert [(item["id"], item["percentual"]) for item in resposta.json()] == [(aluno["id"], 100)]
+            elif rota.endswith("/frequencia.csv"):
+                assert f"{aluno['matricula']};Ana;1;1;100.0" in resposta.content.decode("utf-8-sig")
+            else:
+                assert [item["id"] for item in resposta.json()] == [recurso["avaliacao_id"]]
+    inexistente = rota.format(disciplina_id=999, aula_id=999, avaliacao_id=999, aluno_id=aluno["id"])
+    assert cliente.request(metodo, inexistente, headers=professor_a["headers"], **argumentos).status_code == 404
+
+
+@pytest.mark.parametrize("rota", ["/agenda", "/agenda/mes"])
+def test_agenda_filtra_aulas_por_professor(cliente, escola, professor_a, professor_b, criar_aluno_logado, rota):
+    _, headers_aluno = criar_aluno_logado()
+    inicio = date.today().replace(day=1)
+    aula_a = db.inserir_aula(professor_a["disciplina"]["id"], inicio)
+    aula_b = db.inserir_aula(professor_b["disciplina"]["id"], inicio)
+    outra_b = db.inserir_aula(professor_b["disciplina"]["id"], inicio + timedelta(days=1))
+    params = {"data": inicio.isoformat()} if rota == "/agenda" else {"mes": inicio.strftime("%Y-%m")}
+    for headers, ids in (
+        (professor_a["headers"], [aula_a["id"]]),
+        (professor_b["headers"], [aula_b["id"]] if rota == "/agenda" else [aula_b["id"], outra_b["id"]]),
+        (escola, [aula_a["id"], aula_b["id"]] if rota == "/agenda" else [aula_a["id"], aula_b["id"], outra_b["id"]]),
+    ):
+        resposta = cliente.get(rota, params=params, headers=headers)
+        assert resposta.status_code == 200
+        aulas = resposta.json() if rota == "/agenda" else [aula for dia in resposta.json() for aula in dia["aulas"]]
+        assert [aula["aula_id"] for aula in aulas] == ids
+        if rota == "/agenda/mes" and headers == professor_a["headers"]:
+            assert [dia["data"] for dia in resposta.json()] == [inicio.isoformat()]
+    assert cliente.get(rota, params=params, headers=headers_aluno).status_code == 403
+    db.atualizar_disciplina(professor_a["disciplina"]["id"], professor_id=None)
+    vazia = cliente.get(rota, params=params, headers=professor_a["headers"])
+    assert vazia.status_code == 200 and vazia.json() == []
+    assert cliente.get(rota, params=params, headers=escola).status_code == 200
+
+
+def test_pendentes_filtra_avaliacoes_por_professor(cliente, escola, professor_a, professor_b, criar_aluno_logado):
+    aluno, headers_aluno = criar_aluno_logado()
+    disciplina_a = professor_a["disciplina"]["id"]
+    disciplina_b = professor_b["disciplina"]["id"]
+    for disciplina_id in (disciplina_a, disciplina_b):
+        db.matricular(aluno["id"], disciplina_id)
+    completa = db.inserir_avaliacao(disciplina_a, "P1", 40)
+    pendente_a = db.inserir_avaliacao(disciplina_a, "P2", 60)
+    pendente_b = db.inserir_avaliacao(disciplina_b, "P1", 100)
+    db.lancar_nota(completa["id"], aluno["id"], 8)
+    for headers, ids in (
+        (professor_a["headers"], [pendente_a["id"]]),
+        (professor_b["headers"], [pendente_b["id"]]),
+        (escola, [pendente_a["id"], pendente_b["id"]]),
+    ):
+        resposta = cliente.get("/avaliacoes/pendentes", headers=headers)
+        assert resposta.status_code == 200
+        assert [item["avaliacao"]["id"] for item in resposta.json()] == ids
+    assert cliente.get("/avaliacoes/pendentes", headers=headers_aluno).status_code == 403
+    db.lancar_nota(pendente_a["id"], aluno["id"], 9)
+    vazia = cliente.get("/avaliacoes/pendentes", headers=professor_a["headers"])
+    assert vazia.status_code == 200 and vazia.json() == []
+    assert cliente.get("/avaliacoes/pendentes", headers=escola).json()[0]["avaliacao"]["id"] == pendente_b["id"]
+
+
+def test_dashboard_calcula_so_disciplinas_e_matriculados_do_professor(cliente, escola, professor_a, professor_b, criar_aluno_logado):
+    ana, headers_aluno = criar_aluno_logado()
+    bia = db.inserir_aluno("Bia", 20, "2", 0)
+    caio = db.inserir_aluno("Caio", 20, "3", 0)
+    davi = db.inserir_aluno("Davi", 20, "4", 0)
+    db.inserir_aluno("Livre", 20, "5", 0)
+    disciplina_a = professor_a["disciplina"]["id"]
+    outra_a = db.inserir_disciplina("Disciplina A2", 40, professor_a["usuario"]["id"])["id"]
+    disciplina_b = professor_b["disciplina"]["id"]
+    db.inserir_disciplina("Sem professor", 40)
+    for disciplina_id, alunos in ((disciplina_a, (ana, bia, davi)), (outra_a, (ana,)), (disciplina_b, (ana, caio))):
+        for aluno in alunos:
+            db.matricular(aluno["id"], disciplina_id)
+    for disciplina_id, nome, peso, notas in (
+        (disciplina_a, "P1", 40, ((ana, 10), (bia, 4))),
+        (disciplina_a, "P2", 60, ((ana, 5), (bia, 4))),
+        (outra_a, "P1", 100, ((ana, 9),)),
+        (disciplina_b, "P1", 100, ((ana, 2), (caio, 2))),
+    ):
+        avaliacao = db.inserir_avaliacao(disciplina_id, nome, peso)
+        for aluno, nota in notas:
+            db.lancar_nota(avaliacao["id"], aluno["id"], nota)
+    hoje = date.today()
+    for dia in (hoje, hoje + timedelta(days=1)):
+        for disciplina_id, presencas in (
+            (disciplina_a, [{"aluno_id": ana["id"], "presente": True},
+                            {"aluno_id": bia["id"], "presente": dia == hoje},
+                            {"aluno_id": davi["id"], "presente": True}]),
+            (outra_a, [{"aluno_id": ana["id"], "presente": dia == hoje}]),
+            (disciplina_b, [{"aluno_id": ana["id"], "presente": False},
+                            {"aluno_id": caio["id"], "presente": True}]),
+        ):
+            db.registrar_chamada(disciplina_id, dia, presencas)
+    sem_chamada = db.inserir_aula(disciplina_a, hoje + timedelta(days=2))
+    cancelada = db.inserir_aula(disciplina_a, hoje + timedelta(days=3))
+    db.registrar_chamada(disciplina_a, cancelada["data"], [{"aluno_id": ana["id"], "presente": False}])
+    db.atualizar_aula(cancelada["id"], status="cancelada")
+    assert sem_chamada["status"] == "agendada"
+    for headers, total_alunos, total_disciplinas, media, frequencia, ranking, risco in (
+        (professor_a["headers"], 3, 2, 6, 75, [(ana["id"], 8, 75), (bia["id"], 4, 50)], [bia["id"]]),
+        (professor_b["headers"], 2, 1, 2, 50, [(ana["id"], 2, 0), (caio["id"], 2, 100)], [ana["id"], caio["id"]]),
+        (escola, 5, 4, 4, 75, [(ana["id"], 6, 50), (bia["id"], 4, 50), (caio["id"], 2, 100)], [ana["id"], bia["id"], caio["id"]]),
+    ):
+        resposta = cliente.get("/dashboard", headers=headers)
+        assert resposta.status_code == 200
+        painel = resposta.json()
+        assert painel["total_alunos"] == total_alunos and painel["total_disciplinas"] == total_disciplinas
+        assert painel["media_turma"] == media and painel["frequencia_media"] == frequencia
+        assert [(aluno["id"], aluno["media_geral"], aluno["frequencia_geral"]) for aluno in painel["ranking"]] == ranking
+        assert [aluno["id"] for aluno in painel["alunos_em_risco"]] == risco
+    assert cliente.get("/dashboard", headers=headers_aluno).status_code == 403
+    db.atualizar_disciplina(disciplina_a, professor_id=None)
+    db.atualizar_disciplina(outra_a, professor_id=None)
+    vazia = cliente.get("/dashboard", headers=professor_a["headers"])
+    assert vazia.status_code == 200
+    assert vazia.json() == {"total_alunos": 0, "total_disciplinas": 0, "media_turma": None,
+                           "frequencia_media": None, "alunos_em_risco": [], "ranking": []}
+    assert cliente.get("/dashboard", headers=escola).json()["total_alunos"] == 5

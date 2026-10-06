@@ -102,7 +102,8 @@ def test_permissoes_do_boletim_e_das_notas(cliente, prof, criar_aluno_logado):
     assert cliente.put(f"/avaliacoes/{av['id']}/notas/{ana['id']}", json={"valor": 5}, headers=prof).status_code == 204
     assert cliente.post(f"/disciplinas/{d['id']}/avaliacoes", json={"nome": "X", "peso": 10}, headers=headers_ana).status_code == 403
     assert cliente.post(f"/disciplinas/{d['id']}/avaliacoes", json={"nome": "X", "peso": 10}, headers=prof).status_code == 201
-    assert cliente.get(f"/disciplinas/{d['id']}/avaliacoes", headers=headers_ana).status_code == 200
+    assert cliente.get(f"/disciplinas/{d['id']}/avaliacoes", headers=prof).status_code == 200
+    assert cliente.get(f"/disciplinas/{d['id']}/avaliacoes", headers=headers_ana).status_code == 403
 
 
 def test_avaliacoes_pendentes(cliente, prof):

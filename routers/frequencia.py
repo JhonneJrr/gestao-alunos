@@ -24,7 +24,8 @@ def _exige_disciplina(disciplina_id):
 
 
 @router.put("/disciplinas/{disciplina_id}/chamada", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
-def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada):
+def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada, usuario=Depends(auth.exige_equipe)):
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     exigir_semestre_aberto(disciplina_id)
     aula = db.buscar_aula_do_dia(disciplina_id, dados.data)
     if aula is not None and aula["status"] == "cancelada":
@@ -36,20 +37,23 @@ def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada):
 
 
 @router.get("/disciplinas/{disciplina_id}/chamada", response_model=List[PresencaItem], dependencies=professor)
-def chamada_do_dia(disciplina_id: int, data: date):
+def chamada_do_dia(disciplina_id: int, data: date, usuario=Depends(auth.exige_equipe)):
     _exige_disciplina(disciplina_id)
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     return db.presencas_do_dia(disciplina_id, data)
 
 
 @router.get("/disciplinas/{disciplina_id}/aulas", response_model=List[AulaSaida], dependencies=professor)
-def aulas_da_disciplina(disciplina_id: int):
+def aulas_da_disciplina(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
     _exige_disciplina(disciplina_id)
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     return db.listar_aulas(disciplina_id)
 
 
 @router.get("/disciplinas/{disciplina_id}/frequencia", response_model=List[AlunoComFrequencia], dependencies=professor)
-def frequencia_da_turma(disciplina_id: int):
+def frequencia_da_turma(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
     _exige_disciplina(disciplina_id)
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     turma = []
     for linha in db.frequencia_da_turma(disciplina_id):
         turma.append({**linha, "percentual": regras.percentual(linha["presentes"], linha["aulas"])})
@@ -57,8 +61,8 @@ def frequencia_da_turma(disciplina_id: int):
 
 
 @router.get("/disciplinas/{disciplina_id}/frequencia.csv", dependencies=professor)
-def frequencia_csv(disciplina_id: int):
-    turma = frequencia_da_turma(disciplina_id)
+def frequencia_csv(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
+    turma = frequencia_da_turma(disciplina_id, usuario)
     arquivo = io.StringIO()
     escritor = csv.writer(arquivo, delimiter=";")
     escritor.writerow(["Matrícula", "Nome", "Presenças", "Aulas", "Frequência (%)"])

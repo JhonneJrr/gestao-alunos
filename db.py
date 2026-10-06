@@ -849,15 +849,17 @@ def linhas_boletim(aluno_id):
     )
 
 
-def avaliacoes_pendentes():
+def avaliacoes_pendentes(professor_id=None):
     return consultar(
         """
         SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, a.id AS a_id, a.nome AS a_nome, a.peso
         FROM avaliacoes a
         JOIN disciplinas d ON d.id = a.disciplina_id
         WHERE NOT EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
+          AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY d.id, a.id
-        """
+        """,
+        (professor_id, professor_id),
     )
 
 
@@ -865,7 +867,7 @@ def avaliacoes_pendentes():
 # FREQUENCIA (aulas e presencas)
 # --------------------------------------------------------------------------
 
-def agenda_do_dia(data):
+def agenda_do_dia(data, professor_id=None):
     return consultar(
         """
         SELECT a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.data,
@@ -876,22 +878,24 @@ def agenda_do_dia(data):
                (SELECT COUNT(*) FROM matriculas m WHERE m.disciplina_id = a.disciplina_id) AS total
         FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
         WHERE a.data = %s
+          AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY a.hora_inicio NULLS LAST, d.nome, a.id
         """,
-        (data,),
+        (data, professor_id, professor_id),
     )
 
 
-def agenda_do_mes(inicio):
+def agenda_do_mes(inicio, professor_id=None):
     return consultar(
         """
         SELECT a.data, a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.status,
                EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita
         FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
         WHERE a.data >= %s AND a.data < (%s::date + INTERVAL '1 month')
+          AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY a.data, a.hora_inicio NULLS LAST, d.nome, a.id
         """,
-        (inicio, inicio),
+        (inicio, inicio, professor_id, professor_id),
     )
 
 
@@ -1041,21 +1045,35 @@ def excluir_aviso(aviso_id):
 # DASHBOARD (consultas em bloco, 1 por assunto, sem N+1)
 # --------------------------------------------------------------------------
 
-def todos_alunos_resumo():
-    return consultar("SELECT id, nome FROM alunos ORDER BY id")
+def todos_alunos_resumo(professor_id=None):
+    return consultar(
+        """SELECT id, nome FROM alunos
+        WHERE %s IS NULL OR EXISTS (
+            SELECT 1 FROM matriculas m JOIN disciplinas d ON d.id = m.disciplina_id
+            WHERE m.aluno_id = alunos.id AND d.professor_id = %s
+        )
+        ORDER BY id""",
+        (professor_id, professor_id),
+    )
 
 
-def contar_disciplinas():
-    return consultar("SELECT COUNT(*) AS n FROM disciplinas", um=True)["n"]
+def contar_disciplinas(professor_id=None):
+    return consultar(
+        "SELECT COUNT(*) AS n FROM disciplinas WHERE %s IS NULL OR professor_id = %s",
+        (professor_id, professor_id), um=True,
+    )["n"]
 
 
-def medias_por_aluno():
+def medias_por_aluno(professor_id=None):
     linhas = consultar(
         """
         SELECT n.aluno_id, SUM(n.valor * a.peso)::float / SUM(a.peso) AS media
         FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+        JOIN disciplinas d ON d.id = a.disciplina_id
+        WHERE %s IS NULL OR d.professor_id = %s
         GROUP BY n.aluno_id, a.disciplina_id
-        """
+        """,
+        (professor_id, professor_id),
     )
     resultado = {}
     for linha in linhas:
@@ -1063,7 +1081,7 @@ def medias_por_aluno():
     return resultado
 
 
-def percentuais_por_aluno():
+def percentuais_por_aluno(professor_id=None):
     import regras  # aqui para nao criar dependencia circular no topo
 
     linhas = consultar(
@@ -1075,7 +1093,10 @@ def percentuais_por_aluno():
                (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
                  WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
         FROM matriculas m
-        """
+        JOIN disciplinas d ON d.id = m.disciplina_id
+        WHERE %s IS NULL OR d.professor_id = %s
+        """,
+        (professor_id, professor_id),
     )
     resultado = {}
     for linha in linhas:

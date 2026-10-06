@@ -18,7 +18,10 @@ def situacao_do_aluno(aluno_id: int):
 
 
 @router.get("/dashboard", response_model=DashboardSaida, dependencies=[Depends(auth.exige_equipe)])
-def dashboard():
-    painel = regras.montar_dashboard(db.todos_alunos_resumo(), db.medias_por_aluno(), db.percentuais_por_aluno())
-    painel["total_disciplinas"] = db.contar_disciplinas()
+def dashboard(usuario=Depends(auth.exige_equipe)):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    painel = regras.montar_dashboard(
+        db.todos_alunos_resumo(professor_id), db.medias_por_aluno(professor_id), db.percentuais_por_aluno(professor_id),
+    )
+    painel["total_disciplinas"] = db.contar_disciplinas(professor_id)
     return painel
