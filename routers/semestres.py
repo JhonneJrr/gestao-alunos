@@ -38,7 +38,7 @@ def listar_semestres():
     return db.listar_semestres()
 
 
-@router.get("/semestres/atual", response_model=SemestreSaida, dependencies=[Depends(auth.exige_equipe)])
+@router.get("/semestres/atual", response_model=SemestreSaida, dependencies=[Depends(auth.usuario_atual)])
 def semestre_atual():
     ativo = db.semestre_ativo()
     if ativo is None:
@@ -89,8 +89,13 @@ def salvar_grade(disciplina_id: int, dados: GradeEntrada):
     return {"itens": db.listar_grade(disciplina_id), "aulas_geradas": aulas_geradas}
 
 
-@router.get("/disciplinas/{disciplina_id}/grade", response_model=List[GradeItem], dependencies=[Depends(auth.usuario_atual)])
-def listar_grade(disciplina_id: int):
+@router.get("/disciplinas/{disciplina_id}/grade", response_model=List[GradeItem])
+def listar_grade(disciplina_id: int, usuario=Depends(auth.usuario_atual)):
     if db.buscar_disciplina(disciplina_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    if usuario["perfil"] == "aluno":
+        if not db.aluno_matriculado(usuario["aluno_id"], disciplina_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para esta disciplina")
+    else:
+        auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     return db.listar_grade(disciplina_id)

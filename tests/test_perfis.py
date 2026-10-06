@@ -252,3 +252,179 @@ def test_novas_chaves_estrangeiras_preservam_disciplina_e_apagam_aviso(professor
     assert salvo["titulo"] == "Aviso" and salvo["autor_id"] is None
     db.excluir_disciplina(disciplina["id"])
     assert db.consultar("SELECT * FROM avisos WHERE id = %s", (aviso["id"],), um=True) is None
+
+
+def test_disciplinas_lista_filtrada_com_paginacao_e_busca(cliente, escola, professor_a, professor_b, criar_aluno_logado):
+    disciplina_a = professor_a["disciplina"]
+    disciplina_b = professor_b["disciplina"]
+    outra_a = db.inserir_disciplina("Disciplina A2", 40, professor_a["usuario"]["id"])
+    sem_professor = db.inserir_disciplina("Redes", 40)
+    aluno, headers_aluno = criar_aluno_logado()
+    db.matricular(aluno["id"], disciplina_a["id"])
+    db.matricular(aluno["id"], disciplina_b["id"])
+    for headers, ids in (
+        (professor_a["headers"], [disciplina_a["id"], outra_a["id"]]),
+        (professor_b["headers"], [disciplina_b["id"]]),
+        (headers_aluno, [disciplina_a["id"], disciplina_b["id"]]),
+        (escola, [disciplina_a["id"], disciplina_b["id"], outra_a["id"], sem_professor["id"]]),
+    ):
+        resposta = cliente.get("/disciplinas", headers=headers)
+        assert resposta.status_code == 200
+        assert [item["id"] for item in resposta.json()["itens"]] == ids
+        assert resposta.json()["total"] == len(ids)
+        for pagina, disciplina_id in enumerate(ids, 1):
+            resposta = cliente.get(f"/disciplinas?pagina={pagina}&tamanho=1", headers=headers)
+            assert resposta.status_code == 200
+            assert [item["id"] for item in resposta.json()["itens"]] == [disciplina_id]
+            assert resposta.json()["total"] == len(ids)
+            assert resposta.json()["pagina"] == pagina and resposta.json()["tamanho"] == 1
+        alem = cliente.get(f"/disciplinas?pagina={len(ids) + 1}&tamanho=1", headers=headers)
+        assert alem.status_code == 200
+        assert alem.json()["itens"] == [] and alem.json()["total"] == len(ids)
+    for headers, ids in (
+        (professor_a["headers"], [disciplina_a["id"], outra_a["id"]]),
+        (professor_b["headers"], []),
+        (headers_aluno, [disciplina_a["id"]]),
+        (escola, [disciplina_a["id"], outra_a["id"]]),
+    ):
+        busca = cliente.get("/disciplinas?q=disciplina a&tamanho=1", headers=headers)
+        assert busca.status_code == 200
+        assert busca.json()["total"] == len(ids)
+        assert [item["id"] for item in busca.json()["itens"]] == ids[:1]
+    assert cliente.get("/disciplinas").status_code == 401
+
+
+@pytest.mark.parametrize("recurso", ["grade", "alunos"])
+def test_leitura_de_disciplina_exige_escopo(cliente, escola, professor_a, professor_b, criar_aluno_logado, recurso):
+    aluno_a, headers_aluno = criar_aluno_logado()
+    aluno_b = db.inserir_aluno("Bia", 21, "2", 0)
+    disciplina_a = professor_a["disciplina"]["id"]
+    disciplina_b = professor_b["disciplina"]["id"]
+    db.matricular(aluno_a["id"], disciplina_a)
+    db.matricular(aluno_b["id"], disciplina_b)
+    grade_a = [{"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}]
+    grade_b = [{"dia_semana": 2, "hora_inicio": "09:00", "hora_fim": "10:00"}]
+    db.salvar_grade(disciplina_a, grade_a)
+    db.salvar_grade(disciplina_b, grade_b)
+    for professor, propria, outra, aluno, grade in (
+        (professor_a, disciplina_a, disciplina_b, aluno_a, grade_a),
+        (professor_b, disciplina_b, disciplina_a, aluno_b, grade_b),
+    ):
+        rota = f"/disciplinas/{propria}/{recurso}"
+        resposta = cliente.get(rota, headers=professor["headers"])
+        assert resposta.status_code == 200
+        if recurso == "grade":
+            assert resposta.json() == grade
+        else:
+            assert [item["id"] for item in resposta.json()] == [aluno["id"]]
+        negada = cliente.get(f"/disciplinas/{outra}/{recurso}", headers=professor["headers"])
+        assert negada.status_code == 403
+        assert negada.json()["detail"] == "Sem permissão para esta disciplina"
+        resposta_escola = cliente.get(rota, headers=escola)
+        assert resposta_escola.status_code == 200 and resposta_escola.json() == resposta.json()
+        assert cliente.get("/disciplinas/999/" + recurso, headers=professor["headers"]).status_code == 404
+    assert cliente.get("/disciplinas/999/" + recurso, headers=escola).status_code == 404
+    if recurso == "grade":
+        resposta = cliente.get(f"/disciplinas/{disciplina_a}/grade", headers=headers_aluno)
+        assert resposta.status_code == 200 and resposta.json() == grade_a
+        negada = cliente.get(f"/disciplinas/{disciplina_b}/grade", headers=headers_aluno)
+        assert negada.status_code == 403
+        assert negada.json()["detail"] == "Sem permissão para esta disciplina"
+        assert cliente.get("/disciplinas/999/grade", headers=headers_aluno).status_code == 404
+    else:
+        assert cliente.get(f"/disciplinas/{disciplina_a}/alunos", headers=headers_aluno).status_code == 403
+    assert cliente.get(f"/disciplinas/{disciplina_a}/{recurso}").status_code == 401
+
+
+def test_listas_de_disciplinas_vazias_sem_vinculo(cliente, escola, professor_a, criar_aluno_logado):
+    aluno, headers_aluno = criar_aluno_logado()
+    disciplina = professor_a["disciplina"]["id"]
+    db.matricular(aluno["id"], disciplina)
+    for headers in (professor_a["headers"], headers_aluno):
+        resposta = cliente.get("/disciplinas", headers=headers)
+        assert resposta.status_code == 200
+        assert [item["id"] for item in resposta.json()["itens"]] == [disciplina]
+        assert resposta.json()["total"] == 1
+    db.desmatricular(aluno["id"], disciplina)
+    db.atualizar_disciplina(disciplina, professor_id=None)
+    for headers in (professor_a["headers"], headers_aluno):
+        resposta = cliente.get("/disciplinas", headers=headers)
+        assert resposta.status_code == 200
+        assert resposta.json() == {"itens": [], "total": 0, "pagina": 1, "tamanho": 10}
+    resposta_escola = cliente.get("/disciplinas", headers=escola)
+    assert resposta_escola.status_code == 200
+    assert [item["id"] for item in resposta_escola.json()["itens"]] == [disciplina]
+
+
+def test_alunos_lista_filtrada_sem_duplicar_com_busca_filtros_e_paginacao(cliente, escola, professor_a, professor_b, criar_aluno_logado):
+    ana = db.inserir_aluno("Ana", 20, "M-ALVO-1", 8)
+    bia = db.inserir_aluno("Bia", 30, "M-ALVO-2", 9)
+    caio = db.inserir_aluno("Caio", 25, "M003", 9)
+    davi = db.inserir_aluno("Davi", 18, "M004", 5)
+    livre = db.inserir_aluno("Livre", 40, "M005", 10)
+    outra_a = db.inserir_disciplina("Disciplina A2", 40, professor_a["usuario"]["id"])
+    for aluno in (ana, caio, davi):
+        db.matricular(aluno["id"], professor_a["disciplina"]["id"])
+    db.matricular(caio["id"], outra_a["id"])
+    for aluno in (bia, caio):
+        db.matricular(aluno["id"], professor_b["disciplina"]["id"])
+    for headers, ids in (
+        (professor_a["headers"], [ana["id"], caio["id"], davi["id"]]),
+        (professor_b["headers"], [bia["id"], caio["id"]]),
+        (escola, [ana["id"], bia["id"], caio["id"], davi["id"], livre["id"]]),
+    ):
+        resposta = cliente.get("/alunos", headers=headers)
+        assert resposta.status_code == 200
+        assert [item["id"] for item in resposta.json()["itens"]] == ids
+        assert resposta.json()["total"] == len(ids)
+        for pagina, aluno_id in enumerate(ids, 1):
+            resposta = cliente.get(f"/alunos?pagina={pagina}&tamanho=1", headers=headers)
+            assert resposta.status_code == 200
+            assert [item["id"] for item in resposta.json()["itens"]] == [aluno_id]
+            assert resposta.json()["total"] == len(ids)
+            assert resposta.json()["pagina"] == pagina and resposta.json()["tamanho"] == 1
+        alem = cliente.get(f"/alunos?pagina={len(ids) + 1}&tamanho=1", headers=headers)
+        assert alem.status_code == 200
+        assert alem.json()["itens"] == [] and alem.json()["total"] == len(ids)
+    for query, ids_a, ids_b, ids_escola in (
+        ("q=caio", [caio["id"]], [caio["id"]], [caio["id"]]),
+        ("q=m-alvo", [ana["id"]], [bia["id"]], [ana["id"], bia["id"]]),
+        ("idade_minima=25", [caio["id"]], [bia["id"], caio["id"]], [bia["id"], caio["id"], livre["id"]]),
+        ("media_minima=8", [ana["id"], caio["id"]], [bia["id"], caio["id"]], [ana["id"], bia["id"], caio["id"], livre["id"]]),
+        ("q=a&idade_minima=25&media_minima=8", [caio["id"]], [bia["id"], caio["id"]], [bia["id"], caio["id"]]),
+    ):
+        for headers, ids in ((professor_a["headers"], ids_a), (professor_b["headers"], ids_b), (escola, ids_escola)):
+            resposta = cliente.get(f"/alunos?{query}&tamanho=1", headers=headers)
+            assert resposta.status_code == 200
+            assert resposta.json()["total"] == len(ids)
+            assert [item["id"] for item in resposta.json()["itens"]] == ids[:1]
+    for headers, nome in ((professor_a["headers"], "Bia"), (professor_b["headers"], "Ana")):
+        resposta = cliente.get(f"/alunos?q={nome}", headers=headers)
+        assert resposta.status_code == 200
+        assert resposta.json() == {"itens": [], "total": 0, "pagina": 1, "tamanho": 10}
+        permitida = cliente.get(f"/alunos?q={nome}", headers=escola)
+        assert permitida.status_code == 200 and permitida.json()["itens"][0]["nome"] == nome
+    db.atualizar_disciplina(professor_a["disciplina"]["id"], professor_id=None)
+    db.atualizar_disciplina(outra_a["id"], professor_id=None)
+    resposta = cliente.get("/alunos", headers=professor_a["headers"])
+    assert resposta.status_code == 200
+    assert resposta.json() == {"itens": [], "total": 0, "pagina": 1, "tamanho": 10}
+    _, headers_aluno = criar_aluno_logado("Eva", "6", "eva@escola.com")
+    assert cliente.get("/alunos", headers=escola).status_code == 200
+    assert cliente.get("/alunos", headers=headers_aluno).status_code == 403
+    assert cliente.get("/alunos").status_code == 401
+
+
+def test_semestre_atual_aberto_a_todos_os_autenticados(cliente, escola, professor_a, criar_aluno_logado, semestre):
+    _, headers_aluno = criar_aluno_logado()
+    for headers in (escola, professor_a["headers"], headers_aluno):
+        resposta = cliente.get("/semestres/atual", headers=headers)
+        assert resposta.status_code == 200
+        assert resposta.json()["id"] == semestre["id"]
+        assert resposta.json()["nome"] == "Teste"
+    assert cliente.get("/semestres/atual").status_code == 401
+    db.encerrar_semestre(semestre["id"])
+    for headers in (escola, professor_a["headers"], headers_aluno):
+        resposta = cliente.get("/semestres/atual", headers=headers)
+        assert resposta.status_code == 404
+        assert resposta.json()["detail"] == "Semestre ativo não encontrado"

@@ -292,12 +292,12 @@ def test_semestre_atual_404_sem_ativo_e_200_com_ativo(cliente, prof, semestre):
     assert resposta.json() == criado.json()
 
 
-@pytest.mark.parametrize("metodo, caminho", [
-    ("POST", "/semestres"),
-    ("GET", "/semestres"),
-    ("GET", "/semestres/atual"),
+@pytest.mark.parametrize("metodo, caminho, codigo_aluno", [
+    ("POST", "/semestres", 403),
+    ("GET", "/semestres", 403),
+    ("GET", "/semestres/atual", 200),
 ])
-def test_aluno_nao_acessa_semestres(cliente, prof, criar_aluno_logado, semestre, metodo, caminho):
+def test_aluno_nao_acessa_semestres(cliente, prof, criar_aluno_logado, semestre, metodo, caminho, codigo_aluno):
     _, aluno_headers = criar_aluno_logado()
     hoje = date.today()
     argumentos = {}
@@ -307,8 +307,11 @@ def test_aluno_nao_acessa_semestres(cliente, prof, criar_aluno_logado, semestre,
             "nome": "Novo", "inicio": hoje.isoformat(), "fim": (hoje + timedelta(days=120)).isoformat(),
         }
     resposta = cliente.request(metodo, caminho, headers=aluno_headers, **argumentos)
-    assert resposta.status_code == 403
-    assert resposta.json() == {"detail": "Sem permissão"}
+    assert resposta.status_code == codigo_aluno
+    if codigo_aluno == 403:
+        assert resposta.json() == {"detail": "Sem permissão"}
+    else:
+        assert resposta.json()["id"] == semestre["id"]
     resposta = cliente.request(metodo, caminho, headers=prof, **argumentos)
     assert resposta.status_code == (201 if metodo == "POST" else 200)
     if caminho == "/semestres" and metodo == "GET":
@@ -569,8 +572,9 @@ def test_grade_disciplina_inexistente_da_404(cliente, prof, metodo):
 
 
 def test_grade_aluno_le_mas_so_professor_escreve(cliente, prof, criar_aluno_logado):
-    _, aluno_headers = criar_aluno_logado()
+    aluno, aluno_headers = criar_aluno_logado()
     disciplina = db.inserir_disciplina("Python", 40)
+    db.matricular(aluno["id"], disciplina["id"])
     caminho = f"/disciplinas/{disciplina['id']}/grade"
     item = {"dia_semana": 7, "hora_inicio": "08:00", "hora_fim": "09:00"}
     dados = {"itens": [item]}

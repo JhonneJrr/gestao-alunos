@@ -435,9 +435,14 @@ def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None):
         conexao.close()
 
 
-def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10):
+def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10, professor_id=None):
     condicoes = []
     valores = []
+    if professor_id is not None:
+        condicoes.append("""EXISTS (SELECT 1 FROM matriculas m
+            JOIN disciplinas d ON d.id = m.disciplina_id
+            WHERE m.aluno_id = alunos.id AND d.professor_id = %s)""")
+        valores.append(professor_id)
     if idade_minima is not None:
         condicoes.append("idade >= %s")
         valores.append(idade_minima)
@@ -522,9 +527,15 @@ def inserir_disciplina(nome, carga_horaria, professor_id=None):
     return disciplina
 
 
-def listar_disciplinas(q=None, pagina=1, tamanho=10):
+def listar_disciplinas(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id=None):
     condicoes = []
     valores = []
+    if professor_id is not None:
+        condicoes.append("professor_id = %s")
+        valores.append(professor_id)
+    if aluno_id is not None:
+        condicoes.append("EXISTS (SELECT 1 FROM matriculas m WHERE m.disciplina_id = disciplinas.id AND m.aluno_id = %s)")
+        valores.append(aluno_id)
     if q is not None:
         condicoes.append("nome ILIKE %s")
         valores.append(f"%{q}%")

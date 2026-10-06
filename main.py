@@ -90,15 +90,17 @@ def redefinir_senha_aluno(aluno_id: int):
     return {"senha_provisoria_texto": senha}
 
 
-@app.get("/alunos", response_model=Pagina[AlunoSaida], dependencies=equipe)
+@app.get("/alunos", response_model=Pagina[AlunoSaida])
 def listar_alunos(
     idade_minima: Optional[int] = None,
     media_minima: Optional[float] = None,
     q: Optional[str] = None,
     pagina: int = Query(1, ge=1),
     tamanho: int = Query(10, ge=1, le=100),
+    usuario=Depends(auth.exige_equipe),
 ):
-    return db.listar_alunos(idade_minima, media_minima, q, pagina, tamanho)
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    return db.listar_alunos(idade_minima, media_minima, q, pagina, tamanho, professor_id=professor_id)
 
 
 @app.get("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=[Depends(auth.pode_ver_aluno)])
@@ -156,15 +158,16 @@ def criar_disciplina(disciplina: DisciplinaEntrada):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(erro))
 
 
-@app.get("/disciplinas", response_model=Pagina[DisciplinaSaida], dependencies=[Depends(auth.usuario_atual)])
-def listar_disciplinas(q: Optional[str] = None, pagina: int = Query(1, ge=1), tamanho: int = Query(10, ge=1, le=100)):
-    return db.listar_disciplinas(q, pagina, tamanho)
+@app.get("/disciplinas", response_model=Pagina[DisciplinaSaida])
+def listar_disciplinas(q: Optional[str] = None, pagina: int = Query(1, ge=1), tamanho: int = Query(10, ge=1, le=100), usuario=Depends(auth.usuario_atual)):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    aluno_id = usuario["aluno_id"] if usuario["perfil"] == "aluno" else None
+    return db.listar_disciplinas(q, pagina, tamanho, professor_id=professor_id, aluno_id=aluno_id)
 
 
-@app.get("/disciplinas/{disciplina_id}/alunos", response_model=List[AlunoSaida], dependencies=equipe)
-def alunos_da_disciplina(disciplina_id: int):
-    if db.buscar_disciplina(disciplina_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+@app.get("/disciplinas/{disciplina_id}/alunos", response_model=List[AlunoSaida])
+def alunos_da_disciplina(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
+    auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     return db.alunos_da_disciplina(disciplina_id)
 
 
