@@ -1,3 +1,5 @@
+import csv
+import io
 from datetime import date, timedelta
 
 import pytest
@@ -370,6 +372,13 @@ def test_alunos_lista_filtrada_sem_duplicar_com_busca_filtros_e_paginacao(client
     db.matricular(caio["id"], outra_a["id"])
     for aluno in (bia, caio):
         db.matricular(aluno["id"], professor_b["disciplina"]["id"])
+    for disciplina_id, notas in (
+        (professor_a["disciplina"]["id"], ((ana, 8), (caio, 9), (davi, 5))),
+        (professor_b["disciplina"]["id"], ((bia, 9), (caio, 9))),
+    ):
+        avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 100)
+        for aluno, valor in notas:
+            db.lancar_nota(avaliacao["id"], aluno["id"], valor)
     for headers, ids in (
         (professor_a["headers"], [ana["id"], caio["id"], davi["id"]]),
         (professor_b["headers"], [bia["id"], caio["id"]]),
@@ -545,6 +554,9 @@ def test_pendentes_filtra_avaliacoes_por_professor(cliente, escola, professor_a,
         resposta = cliente.get("/avaliacoes/pendentes", headers=headers)
         assert resposta.status_code == 200
         assert [item["avaliacao"]["id"] for item in resposta.json()] == ids
+        for item in resposta.json():
+            disciplina = professor_b["disciplina"] if item["avaliacao"]["id"] == pendente_b["id"] else professor_a["disciplina"]
+            assert item["disciplina"] == {"id": disciplina["id"], "nome": disciplina["nome"], "carga_horaria": 40}
     assert cliente.get("/avaliacoes/pendentes", headers=headers_aluno).status_code == 403
     db.lancar_nota(pendente_a["id"], aluno["id"], 9)
     vazia = cliente.get("/avaliacoes/pendentes", headers=professor_a["headers"])
@@ -748,3 +760,203 @@ def test_aviso_so_autor_professor_ou_escola_altera(cliente, escola, professor_a,
     for headers in (escola, professor_a["headers"]):
         inexistente = cliente.request(metodo, "/avisos/999", headers=headers, **argumentos)
         assert inexistente.status_code == 404 and inexistente.json()["detail"] == "Aviso não encontrado"
+
+
+@pytest.fixture
+def aluno_compartilhado(professor_a, professor_b, criar_aluno_logado):
+    aluno, headers_aluno = criar_aluno_logado()
+    avaliacoes = []
+    for professor, notas in ((professor_a, (("P1 A", 40, 10), ("P2 A", 60, 5))),
+                             (professor_b, (("P1 B", 100, 1),))):
+        disciplina_id = professor["disciplina"]["id"]
+        db.matricular(aluno["id"], disciplina_id)
+        for nome, peso, valor in notas:
+            avaliacao = db.inserir_avaliacao(disciplina_id, nome, peso)
+            db.lancar_nota(avaliacao["id"], aluno["id"], valor)
+            avaliacoes.append(avaliacao)
+        for dia in (date.today(), date.today() + timedelta(days=1)):
+            db.registrar_chamada(disciplina_id, dia, [{"aluno_id": aluno["id"], "presente": professor == professor_a}])
+    # A: (10*40 + 5*60)/100 = 7; B: 1; global: (7+1)/2 = 4.
+    # Frequencias: A = 100%, B = 0%, global = 50%.
+    return {"aluno": aluno, "headers": headers_aluno, "avaliacoes": avaliacoes}
+
+
+@pytest.mark.parametrize("recurso", ["disciplinas", "boletim", "boletim.csv", "frequencia", "situacao"])
+def test_aluno_compartilhado_conteudo_limitado_ao_professor(cliente, escola, professor_a, professor_b, aluno_compartilhado, recurso):
+    aluno = aluno_compartilhado["aluno"]
+    disciplina_a = professor_a["disciplina"]
+    disciplina_b = professor_b["disciplina"]
+    avaliacoes = aluno_compartilhado["avaliacoes"]
+    for headers, disciplinas, medias, percentuais in (
+        (professor_a["headers"], [disciplina_a], [7], [100]),
+        (professor_b["headers"], [disciplina_b], [1], [0]),
+        (escola, [disciplina_a, disciplina_b], [7, 1], [100, 0]),
+        (aluno_compartilhado["headers"], [disciplina_a, disciplina_b], [7, 1], [100, 0]),
+    ):
+        resposta = cliente.get(f"/alunos/{aluno['id']}/{recurso}", headers=headers)
+        assert resposta.status_code == 200
+        if recurso == "situacao":
+            esperada = {"media_geral": 4, "frequencia_geral": 50, "aprovado": False}
+            if headers == professor_a["headers"]:
+                esperada = {"media_geral": 7, "frequencia_geral": 100, "aprovado": True}
+            elif headers == professor_b["headers"]:
+                esperada = {"media_geral": 1, "frequencia_geral": 0, "aprovado": False}
+            assert resposta.json() == esperada
+        elif recurso == "boletim.csv":
+            linhas = list(csv.reader(io.StringIO(resposta.content.decode("utf-8-sig")), delimiter=";"))
+            assert linhas[0] == ["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial"]
+            esperadas = []
+            if disciplina_a in disciplinas:
+                esperadas += [["Disciplina A", "P1 A", "40", "10.0", "7.0", "Não"],
+                              ["Disciplina A", "P2 A", "60", "5.0", "7.0", "Não"]]
+            if disciplina_b in disciplinas:
+                esperadas += [["Disciplina B", "P1 B", "100", "1.0", "1.0", "Não"]]
+            assert linhas[1:] == esperadas
+        elif recurso == "disciplinas":
+            assert resposta.json() == [
+                {"id": d["id"], "nome": d["nome"], "carga_horaria": 40,
+                 "professor_id": d["professor_id"], "professor_nome": d["professor_nome"]}
+                for d in disciplinas
+            ]
+        else:
+            corpo = resposta.json()
+            assert [item["disciplina"] for item in corpo] == [
+                {"id": d["id"], "nome": d["nome"], "carga_horaria": 40} for d in disciplinas
+            ]
+            if recurso == "frequencia":
+                assert [item["percentual"] for item in corpo] == percentuais
+            else:
+                assert [item["media"] for item in corpo] == medias
+                for item in corpo:
+                    if item["disciplina"]["id"] == disciplina_a["id"]:
+                        assert item["notas"] == [
+                            {"avaliacao": avaliacoes[0], "valor": 10},
+                            {"avaliacao": avaliacoes[1], "valor": 5},
+                        ]
+                    else:
+                        assert item["notas"] == [{"avaliacao": avaliacoes[2], "valor": 1}]
+                    assert item["parcial"] is False
+
+
+@pytest.mark.parametrize("rota", ["/alunos", "/alunos/{aluno}", "/disciplinas/{disciplina}/alunos", "/disciplinas/{disciplina}/frequencia"])
+def test_media_do_aluno_compartilhado_escopada_em_todas_as_leituras(cliente, escola, professor_a, professor_b, aluno_compartilhado, rota):
+    aluno = aluno_compartilhado["aluno"]
+    for headers, media, disciplina in (
+        (professor_a["headers"], 7, professor_a["disciplina"]["id"]),
+        (professor_b["headers"], 1, professor_b["disciplina"]["id"]),
+        (escola, 4, professor_a["disciplina"]["id"]),
+        (escola, 4, professor_b["disciplina"]["id"]),
+    ):
+        resposta = cliente.get(rota.format(aluno=aluno["id"], disciplina=disciplina), headers=headers)
+        assert resposta.status_code == 200
+        if rota == "/alunos":
+            assert resposta.json()["total"] == 1
+            itens = resposta.json()["itens"]
+        elif rota == "/alunos/{aluno}":
+            itens = [resposta.json()]
+        else:
+            itens = resposta.json()
+        esperado = {"id": aluno["id"], "nome": "Ana", "idade": 20,
+                    "matricula": "2026001", "media": media}
+        if rota.endswith("/frequencia"):
+            esperado["percentual"] = 100 if disciplina == professor_a["disciplina"]["id"] else 0
+        assert itens == [esperado]
+    propria = cliente.get(f"/alunos/{aluno['id']}", headers=aluno_compartilhado["headers"])
+    assert propria.status_code == 200 and propria.json()["media"] == 4
+
+
+def test_media_minima_e_paginacao_usam_media_do_professor_em_ordem_de_id(cliente, escola, professor_a, professor_b, aluno_compartilhado):
+    ana = aluno_compartilhado["aluno"]
+    bia = db.inserir_aluno("Bia", 20, "2", 0)
+    caio = db.inserir_aluno("Caio", 20, "3", 0)
+    livre = db.inserir_aluno("Livre", 20, "4", 9)
+    for aluno in (bia, caio, livre):
+        db.matricular(aluno["id"], professor_a["disciplina"]["id"])
+    for aluno in (bia, caio):
+        db.matricular(aluno["id"], professor_b["disciplina"]["id"])
+    for avaliacao, notas in (
+        (aluno_compartilhado["avaliacoes"][0], ((bia, 8), (caio, 2))),
+        (aluno_compartilhado["avaliacoes"][1], ((bia, 8), (caio, 2))),
+        (aluno_compartilhado["avaliacoes"][2], ((bia, 10), (caio, 10))),
+    ):
+        for aluno, valor in notas:
+            db.lancar_nota(avaliacao["id"], aluno["id"], valor)
+    # A: Ana 7, Bia 8, Caio 2, Livre 0; global: Ana 4, Bia 9, Caio 6, Livre 9.
+    for headers, esperados in (
+        (professor_a["headers"], [(ana["id"], 7), (bia["id"], 8)]),
+        (escola, [(bia["id"], 9), (caio["id"], 6), (livre["id"], 9)]),
+    ):
+        for pagina, esperado in enumerate(esperados, 1):
+            resposta = cliente.get(f"/alunos?media_minima=6&pagina={pagina}&tamanho=1", headers=headers)
+            assert resposta.status_code == 200
+            corpo = resposta.json()
+            assert corpo["total"] == len(esperados)
+            assert corpo["pagina"] == pagina and corpo["tamanho"] == 1
+            assert [(item["id"], item["media"]) for item in corpo["itens"]] == [esperado]
+        alem = cliente.get(f"/alunos?media_minima=6&pagina={len(esperados) + 1}&tamanho=1", headers=headers)
+        assert alem.status_code == 200
+        assert alem.json()["itens"] == [] and alem.json()["total"] == len(esperados)
+    filtrada = cliente.get("/alunos?media_minima=8&q=bia&idade_minima=20", headers=professor_a["headers"])
+    assert filtrada.status_code == 200
+    assert [(item["id"], item["media"]) for item in filtrada.json()["itens"]] == [(bia["id"], 8)]
+    assert filtrada.json()["total"] == 1
+    sem_notas = cliente.get(f"/alunos/{livre['id']}", headers=professor_a["headers"])
+    assert sem_notas.status_code == 200 and sem_notas.json()["media"] == 0
+    assert cliente.get(f"/alunos/{livre['id']}", headers=escola).json()["media"] == 9
+
+
+def test_media_escopada_faz_media_simples_das_disciplinas_e_ignora_notas_ausentes(cliente, escola, professor_a, aluno_compartilhado):
+    aluno = aluno_compartilhado["aluno"]
+    outra_a = db.inserir_disciplina("Disciplina A2", 40, professor_a["usuario"]["id"])
+    db.matricular(aluno["id"], outra_a["id"])
+    avaliacao = db.inserir_avaliacao(outra_a["id"], "P1", 10)
+    db.inserir_avaliacao(outra_a["id"], "P2 sem nota", 90)
+    db.lancar_nota(avaliacao["id"], aluno["id"], 9)
+    # Media simples (7+9)/2 = 8; global (7+9+1)/3 = 5,67.
+    for headers, media in ((professor_a["headers"], 8), (escola, 5.67)):
+        resposta = cliente.get(f"/alunos/{aluno['id']}", headers=headers)
+        assert resposta.status_code == 200 and resposta.json()["media"] == media
+    db.apagar_nota(aluno_compartilhado["avaliacoes"][1]["id"], aluno["id"])
+    # A parcial: 10; A2 parcial: 9; media simples = 9,5.
+    for rota in ("/alunos", f"/alunos/{aluno['id']}",
+                 f"/disciplinas/{outra_a['id']}/alunos", f"/disciplinas/{outra_a['id']}/frequencia"):
+        resposta = cliente.get(rota, headers=professor_a["headers"])
+        assert resposta.status_code == 200
+        corpo = resposta.json()
+        itens = corpo["itens"] if rota == "/alunos" else [corpo] if rota == f"/alunos/{aluno['id']}" else corpo
+        assert [(item["id"], item["media"]) for item in itens] == [(aluno["id"], 9.5)]
+
+
+@pytest.mark.parametrize("perfil", ["escola", "professor"])
+@pytest.mark.parametrize("metodo,codigo", [("POST", 201), ("PATCH", 200), ("DELETE", 204)])
+def test_aviso_de_disciplina_bloqueado_apos_encerrar_semestre(cliente, escola, professor_a, semestre, perfil, metodo, codigo):
+    headers = escola if perfil == "escola" else professor_a["headers"]
+    dados = {"titulo": "Aviso", "mensagem": "Mensagem", "data": date.today().isoformat(),
+             "disciplina_id": professor_a["disciplina"]["id"]}
+    criado = cliente.post("/avisos", json=dados, headers=headers)
+    assert criado.status_code == 201
+    aviso_id = criado.json()["id"]
+    rota = "/avisos" if metodo == "POST" else f"/avisos/{aviso_id}"
+    argumentos = {"json": dados} if metodo == "POST" else {"json": {"titulo": "Editado"}} if metodo == "PATCH" else {}
+    permitida = cliente.request(metodo, rota, headers=headers, **argumentos)
+    assert permitida.status_code == codigo
+    if metodo == "PATCH":
+        assert permitida.json()["titulo"] == "Editado"
+    elif metodo == "DELETE":
+        recriado = cliente.post("/avisos", json=dados, headers=headers)
+        assert recriado.status_code == 201
+        aviso_id = recriado.json()["id"]
+        rota = f"/avisos/{aviso_id}"
+    encerrado = cliente.post(f"/semestres/{semestre['id']}/encerrar", headers=escola)
+    assert encerrado.status_code == 200
+    antes = db.listar_avisos()
+    negada = cliente.request(metodo, rota, headers=headers, **argumentos)
+    assert negada.status_code == 409 and negada.json()["detail"] == "Semestre encerrado"
+    assert db.listar_avisos() == antes
+    assert any(item["id"] == aviso_id for item in antes["itens"])
+    geral = cliente.post("/avisos", json={"titulo": "Geral", "mensagem": "Mensagem", "data": dados["data"]}, headers=escola)
+    assert geral.status_code == 201 and geral.json()["disciplina_id"] is None
+    rota_geral = f"/avisos/{geral.json()['id']}"
+    editado = cliente.patch(rota_geral, json={"titulo": "Geral editado"}, headers=escola)
+    assert editado.status_code == 200 and editado.json()["titulo"] == "Geral editado"
+    assert cliente.delete(rota_geral, headers=escola).status_code == 204

@@ -103,9 +103,10 @@ def listar_alunos(
     return db.listar_alunos(idade_minima, media_minima, q, pagina, tamanho, professor_id=professor_id)
 
 
-@app.get("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=[Depends(auth.pode_ver_aluno)])
-def buscar_aluno(aluno_id: int):
-    aluno = db.buscar_aluno(aluno_id)
+@app.get("/alunos/{aluno_id}", response_model=AlunoSaida)
+def buscar_aluno(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    aluno = db.buscar_aluno(aluno_id, professor_id=professor_id)
     if aluno is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
     return aluno
@@ -168,7 +169,8 @@ def listar_disciplinas(q: Optional[str] = None, pagina: int = Query(1, ge=1), ta
 @app.get("/disciplinas/{disciplina_id}/alunos", response_model=List[AlunoSaida])
 def alunos_da_disciplina(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
     auth.exigir_professor_da_disciplina(disciplina_id, usuario)
-    return db.alunos_da_disciplina(disciplina_id)
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    return db.alunos_da_disciplina(disciplina_id, professor_id=professor_id)
 
 
 @app.patch("/disciplinas/{disciplina_id}", response_model=DisciplinaSaida, dependencies=professor)
@@ -213,9 +215,10 @@ def desmatricular(aluno_id: int, disciplina_id: int):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não matriculado")
 
 
-@app.get("/alunos/{aluno_id}/disciplinas", response_model=List[DisciplinaSaida], dependencies=[Depends(auth.pode_ver_aluno)])
-def disciplinas_do_aluno(aluno_id: int):
+@app.get("/alunos/{aluno_id}/disciplinas", response_model=List[DisciplinaSaida])
+def disciplinas_do_aluno(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
 
-    return db.disciplinas_do_aluno(aluno_id)
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    return db.disciplinas_do_aluno(aluno_id, professor_id=professor_id)

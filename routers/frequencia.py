@@ -55,7 +55,8 @@ def frequencia_da_turma(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
     _exige_disciplina(disciplina_id)
     auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     turma = []
-    for linha in db.frequencia_da_turma(disciplina_id):
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    for linha in db.frequencia_da_turma(disciplina_id, professor_id=professor_id):
         turma.append({**linha, "percentual": regras.percentual(linha["presentes"], linha["aulas"])})
     return turma
 
@@ -76,14 +77,15 @@ def frequencia_csv(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
     )
 
 
-@router.get("/alunos/{aluno_id}/frequencia", response_model=List[FrequenciaDaMateria], dependencies=[Depends(auth.pode_ver_aluno)])
-def frequencia_do_aluno(aluno_id: int):
+@router.get("/alunos/{aluno_id}/frequencia", response_model=List[FrequenciaDaMateria])
+def frequencia_do_aluno(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
     return [
         {
             "disciplina": {"id": l["d_id"], "nome": l["d_nome"], "carga_horaria": l["carga_horaria"]},
             "percentual": regras.percentual(l["presentes"], l["aulas"]),
         }
-        for l in db.linhas_frequencia_aluno(aluno_id)
+        for l in db.linhas_frequencia_aluno(aluno_id, professor_id=professor_id)
     ]

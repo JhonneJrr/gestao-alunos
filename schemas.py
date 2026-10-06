@@ -90,10 +90,13 @@ class DisciplinaAtualizacao(BaseModel):
         return self
 
 
-class DisciplinaSaida(BaseModel):
+class DisciplinaAninhada(BaseModel):
     id: int
     nome: str
     carga_horaria: int
+
+
+class DisciplinaSaida(DisciplinaAninhada):
     professor_id: Optional[int] = None
     professor_nome: Optional[str] = None
 
@@ -265,14 +268,14 @@ class NotaDaMateria(BaseModel):
 
 
 class BoletimDaMateria(BaseModel):
-    disciplina: DisciplinaSaida
+    disciplina: DisciplinaAninhada
     notas: List[NotaDaMateria]
     media: Optional[float]
     parcial: bool
 
 
 class AvaliacaoPendente(BaseModel):
-    disciplina: DisciplinaSaida
+    disciplina: DisciplinaAninhada
     avaliacao: AvaliacaoSaida
 
 
@@ -354,7 +357,7 @@ class AgendaDiaMes(BaseModel):
 
 
 class FrequenciaDaMateria(BaseModel):
-    disciplina: DisciplinaSaida
+    disciplina: DisciplinaAninhada
     percentual: Optional[float]
 
 

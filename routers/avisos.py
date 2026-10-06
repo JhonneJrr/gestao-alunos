@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 import auth
 import db
+from routers.semestres import exigir_semestre_aberto
 from schemas import AvisoEntrada, AvisoAtualizacao, AvisoSaida, Pagina
 
 router = APIRouter(tags=["avisos"])
@@ -22,6 +23,7 @@ def criar_aviso(dados: AvisoEntrada, usuario=Depends(auth.exige_equipe)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para esta disciplina")
     if dados.disciplina_id is not None:
         auth.exigir_professor_da_disciplina(dados.disciplina_id, usuario)
+        exigir_semestre_aberto(dados.disciplina_id)
     return db.inserir_aviso(dados.titulo, dados.mensagem, dados.data, dados.disciplina_id, usuario["id"])
 
 
@@ -32,6 +34,8 @@ def atualizar_aviso(aviso_id: int, dados: AvisoAtualizacao, usuario=Depends(auth
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aviso não encontrado")
     if usuario["perfil"] == "professor" and aviso["autor_id"] != usuario["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+    if aviso["disciplina_id"] is not None:
+        exigir_semestre_aberto(aviso["disciplina_id"])
     aviso = db.atualizar_aviso(aviso_id, **dados.model_dump(exclude_unset=True))
     if aviso is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aviso não encontrado")
@@ -45,5 +49,7 @@ def excluir_aviso(aviso_id: int, usuario=Depends(auth.exige_equipe)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aviso não encontrado")
     if usuario["perfil"] == "professor" and aviso["autor_id"] != usuario["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+    if aviso["disciplina_id"] is not None:
+        exigir_semestre_aberto(aviso["disciplina_id"])
     if not db.excluir_aviso(aviso_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aviso não encontrado")

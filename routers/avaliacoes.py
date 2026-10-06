@@ -91,16 +91,17 @@ def apagar_nota(avaliacao_id: int, aluno_id: int, usuario=Depends(auth.exige_equ
         raise _nao_encontrado("Nota não encontrada")
 
 
-@router.get("/alunos/{aluno_id}/boletim", response_model=List[BoletimDaMateria], dependencies=[Depends(auth.pode_ver_aluno)])
-def boletim(aluno_id: int):
+@router.get("/alunos/{aluno_id}/boletim", response_model=List[BoletimDaMateria])
+def boletim(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     if db.buscar_aluno(aluno_id) is None:
         raise _nao_encontrado("Aluno não encontrado")
-    return regras.montar_boletim(db.linhas_boletim(aluno_id))
+    professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
+    return regras.montar_boletim(db.linhas_boletim(aluno_id, professor_id=professor_id))
 
 
-@router.get("/alunos/{aluno_id}/boletim.csv", dependencies=[Depends(auth.pode_ver_aluno)])
-def boletim_csv(aluno_id: int):
-    materias = boletim(aluno_id)
+@router.get("/alunos/{aluno_id}/boletim.csv")
+def boletim_csv(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
+    materias = boletim(aluno_id, usuario)
     arquivo = io.StringIO()
     escritor = csv.writer(arquivo, delimiter=";")
     escritor.writerow(["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial"])

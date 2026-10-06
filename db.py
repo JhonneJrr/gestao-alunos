@@ -435,9 +435,27 @@ def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None):
         conexao.close()
 
 
+def _alunos_com_media(professor_id):
+    if professor_id is None:
+        return "alunos", ()
+    return """(
+        SELECT al.id, al.nome, al.idade, al.matricula, COALESCE((
+            SELECT AVG(media_disciplina) FROM (
+                SELECT SUM(n.valor * a.peso)::float / SUM(a.peso) AS media_disciplina
+                FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                JOIN disciplinas d ON d.id = a.disciplina_id
+                WHERE n.aluno_id = al.id AND d.professor_id = %s
+                GROUP BY a.disciplina_id
+            ) por_disciplina
+        ), 0)::numeric(4,2) AS media
+        FROM alunos al
+    )""", (professor_id,)
+
+
 def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10, professor_id=None):
+    tabela, parametros = _alunos_com_media(professor_id)
     condicoes = []
-    valores = []
+    valores = list(parametros)
     if professor_id is not None:
         condicoes.append("""EXISTS (SELECT 1 FROM matriculas m
             JOIN disciplinas d ON d.id = m.disciplina_id
@@ -452,13 +470,14 @@ def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanh
     if q is not None:
         condicoes.append("(nome ILIKE %s OR matricula ILIKE %s)")
         valores += [f"%{q}%", f"%{q}%"]
-    return listar_paginado("alunos", condicoes, valores, "id", pagina, tamanho)
+    return listar_paginado(f"{tabela} AS alunos", condicoes, valores, "id", pagina, tamanho)
 
 
-def buscar_aluno(aluno_id):
+def buscar_aluno(aluno_id, professor_id=None):
+    tabela, parametros = _alunos_com_media(professor_id)
     conexao = conectar()
     cursor = conexao.cursor()
-    cursor.execute("SELECT * FROM alunos WHERE id = %s", (aluno_id,))
+    cursor.execute(f"SELECT * FROM {tabela} AS alunos WHERE id = %s", parametros + (aluno_id,))
     aluno = cursor.fetchone()
     cursor.close()
     conexao.close()
@@ -639,19 +658,20 @@ def desmatricular(aluno_id, disciplina_id):
         conexao.close()
 
 
-def alunos_da_disciplina(disciplina_id):
+def alunos_da_disciplina(disciplina_id, professor_id=None):
+    tabela, parametros = _alunos_com_media(professor_id)
     return consultar(
-        """
-        SELECT alunos.* FROM alunos
+        f"""
+        SELECT alunos.* FROM {tabela} AS alunos
         JOIN matriculas ON matriculas.aluno_id = alunos.id
         WHERE matriculas.disciplina_id = %s
         ORDER BY alunos.id
         """,
-        (disciplina_id,),
+        parametros + (disciplina_id,),
     )
 
 
-def disciplinas_do_aluno(aluno_id):
+def disciplinas_do_aluno(aluno_id, professor_id=None):
     conexao = conectar()
     cursor = conexao.cursor()
     cursor.execute(
@@ -661,9 +681,10 @@ def disciplinas_do_aluno(aluno_id):
         LEFT JOIN usuarios ON usuarios.id = disciplinas.professor_id
         JOIN matriculas ON matriculas.disciplina_id = disciplinas.id
         WHERE matriculas.aluno_id = %s
+          AND (%s IS NULL OR disciplinas.professor_id = %s)
         ORDER BY disciplinas.id
         """,
-        (aluno_id,),
+        (aluno_id, professor_id, professor_id),
     )
     disciplinas = cursor.fetchall()
     cursor.close()
@@ -833,7 +854,7 @@ def excluir_avaliacao(avaliacao_id):
     )
 
 
-def linhas_boletim(aluno_id):
+def linhas_boletim(aluno_id, professor_id=None):
     return consultar(
         """
         SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
@@ -843,9 +864,10 @@ def linhas_boletim(aluno_id):
         LEFT JOIN avaliacoes a ON a.disciplina_id = d.id
         LEFT JOIN notas n ON n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id
         WHERE m.aluno_id = %s
+          AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY d.id, a.id
         """,
-        (aluno_id,),
+        (aluno_id, professor_id, professor_id),
     )
 
 
@@ -973,9 +995,10 @@ def presencas_do_dia(disciplina_id, data):
     )
 
 
-def frequencia_da_turma(disciplina_id):
+def frequencia_da_turma(disciplina_id, professor_id=None):
+    tabela, parametros = _alunos_com_media(professor_id)
     return consultar(
-        """
+        f"""
         SELECT al.*,
                (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id
                  AND au.status = 'agendada'
@@ -983,15 +1006,15 @@ def frequencia_da_turma(disciplina_id):
                (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
                  WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = al.id AND p.presente) AS presentes
         FROM matriculas m
-        JOIN alunos al ON al.id = m.aluno_id
+        JOIN {tabela} al ON al.id = m.aluno_id
         WHERE m.disciplina_id = %s
         ORDER BY al.id
         """,
-        (disciplina_id,),
+        parametros + (disciplina_id,),
     )
 
 
-def linhas_frequencia_aluno(aluno_id):
+def linhas_frequencia_aluno(aluno_id, professor_id=None):
     return consultar(
         """
         SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
@@ -1003,9 +1026,10 @@ def linhas_frequencia_aluno(aluno_id):
         FROM matriculas m
         JOIN disciplinas d ON d.id = m.disciplina_id
         WHERE m.aluno_id = %s
+          AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY d.id
         """,
-        (aluno_id,),
+        (aluno_id, professor_id, professor_id),
     )
 
 
