@@ -36,7 +36,9 @@ def popular():
 
     senha = os.getenv("SEED_SENHA", "escola123")
     senha_hash = auth.gerar_hash(senha)
-    db.inserir_usuario("prof@escola.com", senha_hash, "professor", None)
+    db.inserir_usuario("escola@escola.com", senha_hash, "escola", None, nome="Secretaria")
+    carlos = db.inserir_usuario("prof@escola.com", senha_hash, "professor", None, nome="Prof. Carlos")
+    marta = db.inserir_usuario("marta@escola.com", senha_hash, "professor", None, nome="Profa. Marta")
 
     alunos = []
     for nome, idade, matricula, email in ALUNOS:
@@ -44,7 +46,11 @@ def popular():
         db.inserir_usuario(email, senha_hash, "aluno", aluno["id"])
         alunos.append(aluno)
 
-    disciplinas = [db.inserir_disciplina(nome, carga) for nome, carga in DISCIPLINAS]
+    professores = [carlos["id"], carlos["id"], marta["id"], None]
+    disciplinas = [
+        db.inserir_disciplina(nome, carga, professor_id)
+        for (nome, carga), professor_id in zip(DISCIPLINAS, professores)
+    ]
     for disciplina in disciplinas:
         db.inserir_avaliacao(disciplina["id"], "P1", 50)
         db.inserir_avaliacao(disciplina["id"], "P2", 50)
@@ -71,4 +77,4 @@ if __name__ == "__main__":
     if "--apagar-tudo" not in sys.argv:
         sys.exit("Isto APAGA todas as tabelas do banco apontado por DATABASE_URL. Rode: python seed.py --apagar-tudo")
     popular()
-    print("Dados de demonstração criados. Login: prof@escola.com / senha do SEED_SENHA (padrão escola123)")
+    print("Dados de demonstração criados. Login: escola@escola.com / senha do SEED_SENHA (padrão escola123)")

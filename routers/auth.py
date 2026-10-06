@@ -23,6 +23,8 @@ def login(dados: LoginEntrada):
 
 @router.get("/auth/me", response_model=UsuarioSaida)
 def quem_sou_eu(usuario=Depends(auth.usuario_atual)):
+    if usuario["perfil"] == "aluno":
+        return {**usuario, "nome": db.buscar_aluno(usuario["aluno_id"])["nome"]}
     return usuario
 
 
@@ -36,7 +38,7 @@ def trocar_senha(dados: TrocaSenhaEntrada, usuario=Depends(auth.usuario_atual)):
 
 @router.post(
     "/usuarios", response_model=UsuarioSaida, status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(auth.exige_professor)],
+    dependencies=[Depends(auth.exige_escola)],
 )
 def criar_usuario(dados: UsuarioEntrada):
     if dados.perfil == "aluno" and dados.aluno_id is None:

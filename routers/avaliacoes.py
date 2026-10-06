@@ -13,7 +13,7 @@ from schemas import (
 )
 
 router = APIRouter(tags=["notas"])
-professor = [Depends(auth.exige_professor)]
+professor = [Depends(auth.exige_equipe)]
 
 
 def _nao_encontrado(texto):

@@ -45,7 +45,7 @@ def test_patch_inexistente_404_e_parcial_preserva_campos(cliente, prof, cenario,
     resposta = cliente.patch(f"/{recurso}/{registro['id']}", json=campos, headers=prof)
     assert resposta.status_code == 200
     for campo, valor in registro.items():
-        if campo in ("semestre_id",):
+        if campo in ("semestre_id", "disciplina_id", "autor_id"):
             continue
         if isinstance(valor, date):
             valor = valor.isoformat()

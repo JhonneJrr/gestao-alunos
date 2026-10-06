@@ -13,7 +13,7 @@ from routers.semestres import exigir_semestre_aberto
 from schemas import AlunoComFrequencia, AulaSaida, ChamadaEntrada, FrequenciaDaMateria, PresencaItem
 
 router = APIRouter(tags=["frequencia"])
-professor = [Depends(auth.exige_professor)]
+professor = [Depends(auth.exige_equipe)]
 
 
 def _exige_disciplina(disciplina_id):

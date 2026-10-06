@@ -9,7 +9,7 @@ import regras
 from schemas import GradeEntrada, GradeItem, GradeSaida, SemestreEntrada, SemestreSaida
 
 router = APIRouter(tags=["semestres"])
-professor = [Depends(auth.exige_professor)]
+professor = [Depends(auth.exige_escola)]
 
 
 def exigir_semestre_aberto(disciplina_id):
@@ -38,7 +38,7 @@ def listar_semestres():
     return db.listar_semestres()
 
 
-@router.get("/semestres/atual", response_model=SemestreSaida, dependencies=professor)
+@router.get("/semestres/atual", response_model=SemestreSaida, dependencies=[Depends(auth.exige_equipe)])
 def semestre_atual():
     ativo = db.semestre_ativo()
     if ativo is None:

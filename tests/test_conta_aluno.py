@@ -148,7 +148,7 @@ def test_professor_tambem_troca_senha_e_exige_login(cliente, prof):
     assert cliente.post("/auth/trocar-senha", json=dados).status_code == 401
     assert cliente.post("/auth/trocar-senha", json=dados, headers=prof).status_code == 200
     login = cliente.post("/auth/login", json={"email": "prof@escola.com", "senha": dados["senha_nova"]})
-    assert login.status_code == 200 and login.json()["perfil"] == "professor"
+    assert login.status_code == 200 and login.json()["perfil"] == "escola"
 
 
 def test_gets_nao_devolvem_senha_provisoria_texto_nem_hash(cliente, prof, conta):

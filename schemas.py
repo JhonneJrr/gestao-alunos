@@ -64,11 +64,20 @@ class AlunoCriacaoSaida(AlunoSaida):
 class DisciplinaEntrada(BaseModel):
     nome: str = Field(min_length=1, max_length=100)
     carga_horaria: int = Field(gt=0)
+    professor_id: Optional[int] = None
+
+    @field_validator("professor_id")
+    @classmethod
+    def validar_professor(cls, professor_id):
+        if professor_id is None:
+            raise ValueError("professor_id não pode ser nulo")
+        return professor_id
 
 
 class DisciplinaAtualizacao(BaseModel):
     nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
     carga_horaria: Optional[int] = Field(default=None, gt=0)
+    professor_id: Optional[int] = None
 
     @model_validator(mode="after")
     def validar_campos(self):
@@ -85,6 +94,32 @@ class DisciplinaSaida(BaseModel):
     id: int
     nome: str
     carga_horaria: int
+    professor_id: Optional[int] = None
+    professor_nome: Optional[str] = None
+
+
+class ProfessorEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=120)
+
+
+class DisciplinaResumo(BaseModel):
+    id: int
+    nome: str
+
+
+class ProfessorSaida(BaseModel):
+    id: int
+    nome: Optional[str]
+    email: str
+    disciplinas: List[DisciplinaResumo]
+
+
+class ProfessorCriacaoSaida(BaseModel):
+    id: int
+    nome: str
+    email: str
+    senha_provisoria_texto: str
 
 
 # --------------------------------------------------------------------------
@@ -174,7 +209,7 @@ class TokenSaida(BaseModel):
 class UsuarioEntrada(BaseModel):
     email: str = Field(min_length=3, max_length=120)
     senha: str = Field(min_length=6)
-    perfil: Literal["professor", "aluno"]
+    perfil: Literal["escola", "professor", "aluno"]
     aluno_id: Optional[int] = None
 
     @field_validator("senha")
@@ -189,6 +224,7 @@ class UsuarioSaida(BaseModel):
     id: int
     email: str
     perfil: str
+    nome: Optional[str]
     aluno_id: Optional[int]
     senha_provisoria: bool
 

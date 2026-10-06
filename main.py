@@ -27,6 +27,7 @@ import db
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
+from routers import professores as rota_professores
 from routers.semestres import exigir_semestre_aberto
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
@@ -46,8 +47,10 @@ app.include_router(rota_avisos.router)
 app.include_router(rota_dashboard.router)
 app.include_router(rota_semestres.router)
 app.include_router(rota_agenda.router)
+app.include_router(rota_professores.router)
 
-professor = [Depends(auth.exige_professor)]
+professor = [Depends(auth.exige_escola)]
+equipe = [Depends(auth.exige_equipe)]
 
 
 @app.on_event("startup")
@@ -87,7 +90,7 @@ def redefinir_senha_aluno(aluno_id: int):
     return {"senha_provisoria_texto": senha}
 
 
-@app.get("/alunos", response_model=Pagina[AlunoSaida], dependencies=professor)
+@app.get("/alunos", response_model=Pagina[AlunoSaida], dependencies=equipe)
 def listar_alunos(
     idade_minima: Optional[int] = None,
     media_minima: Optional[float] = None,
@@ -133,10 +136,20 @@ def excluir_aluno(aluno_id: int):
 
 # ========================= DISCIPLINAS (Desafio 2) =========================
 
+def validar_professor(professor_id):
+    usuario = db.buscar_usuario(professor_id)
+    if usuario is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Professor não encontrado")
+    if usuario["perfil"] != "professor":
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Usuário não é professor")
+
+
 @app.post("/disciplinas", response_model=DisciplinaSaida, status_code=status.HTTP_201_CREATED, dependencies=professor)
 def criar_disciplina(disciplina: DisciplinaEntrada):
+    if disciplina.professor_id is not None:
+        validar_professor(disciplina.professor_id)
     try:
-        return db.inserir_disciplina(disciplina.nome, disciplina.carga_horaria)
+        return db.inserir_disciplina(disciplina.nome, disciplina.carga_horaria, disciplina.professor_id)
     except UniqueViolation:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
     except ValueError as erro:
@@ -148,7 +161,7 @@ def listar_disciplinas(q: Optional[str] = None, pagina: int = Query(1, ge=1), ta
     return db.listar_disciplinas(q, pagina, tamanho)
 
 
-@app.get("/disciplinas/{disciplina_id}/alunos", response_model=List[AlunoSaida], dependencies=professor)
+@app.get("/disciplinas/{disciplina_id}/alunos", response_model=List[AlunoSaida], dependencies=equipe)
 def alunos_da_disciplina(disciplina_id: int):
     if db.buscar_disciplina(disciplina_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
@@ -158,6 +171,8 @@ def alunos_da_disciplina(disciplina_id: int):
 @app.patch("/disciplinas/{disciplina_id}", response_model=DisciplinaSaida, dependencies=professor)
 def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
     exigir_semestre_aberto(disciplina_id)
+    if disciplina.professor_id is not None:
+        validar_professor(disciplina.professor_id)
     try:
         return db.atualizar_disciplina(disciplina_id, **disciplina.model_dump(exclude_unset=True))
     except UniqueViolation:

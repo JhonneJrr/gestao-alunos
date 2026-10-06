@@ -14,12 +14,12 @@ def listar_avisos(q: Optional[str] = None, pagina: int = Query(1, ge=1), tamanho
     return db.listar_avisos(q, pagina, tamanho)
 
 
-@router.post("/avisos", response_model=AvisoSaida, status_code=status.HTTP_201_CREATED, dependencies=[Depends(auth.exige_professor)])
+@router.post("/avisos", response_model=AvisoSaida, status_code=status.HTTP_201_CREATED, dependencies=[Depends(auth.exige_equipe)])
 def criar_aviso(dados: AvisoEntrada):
     return db.inserir_aviso(dados.titulo, dados.mensagem, dados.data)
 
 
-@router.patch("/avisos/{aviso_id}", response_model=AvisoSaida, dependencies=[Depends(auth.exige_professor)])
+@router.patch("/avisos/{aviso_id}", response_model=AvisoSaida, dependencies=[Depends(auth.exige_equipe)])
 def atualizar_aviso(aviso_id: int, dados: AvisoAtualizacao):
     aviso = db.atualizar_aviso(aviso_id, **dados.model_dump(exclude_unset=True))
     if aviso is None:
@@ -27,7 +27,7 @@ def atualizar_aviso(aviso_id: int, dados: AvisoAtualizacao):
     return aviso
 
 
-@router.delete("/avisos/{aviso_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(auth.exige_professor)])
+@router.delete("/avisos/{aviso_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(auth.exige_equipe)])
 def excluir_aviso(aviso_id: int):
     if not db.excluir_aviso(aviso_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aviso não encontrado")

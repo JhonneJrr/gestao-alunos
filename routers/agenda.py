@@ -10,7 +10,7 @@ from routers.semestres import exigir_semestre_aberto
 from schemas import AgendaDiaMes, AgendaItem, AulaAtualizacao, AulaDetalheSaida, AulaEntrada
 
 router = APIRouter(tags=["agenda"])
-professor = [Depends(auth.exige_professor)]
+professor = [Depends(auth.exige_equipe)]
 
 
 @router.get("/agenda", response_model=List[AgendaItem], dependencies=professor)

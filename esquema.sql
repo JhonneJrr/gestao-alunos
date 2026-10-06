@@ -68,10 +68,14 @@ CREATE TABLE IF NOT EXISTS usuarios (
     id         SERIAL PRIMARY KEY,
     email      VARCHAR(120) UNIQUE NOT NULL,
     senha_hash TEXT NOT NULL,
-    perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('professor', 'aluno')),
+    perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('escola', 'professor', 'aluno')),
+    nome       VARCHAR(100) NULL,
     aluno_id   INTEGER UNIQUE REFERENCES alunos(id) ON DELETE CASCADE,
     senha_provisoria BOOLEAN NOT NULL DEFAULT FALSE
 );
+
+ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
+professor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS avaliacoes (
     id            SERIAL PRIMARY KEY,
@@ -109,5 +113,7 @@ CREATE TABLE IF NOT EXISTS avisos (
     id       SERIAL PRIMARY KEY,
     titulo   VARCHAR(100) NOT NULL,
     mensagem TEXT NOT NULL,
-    data     DATE NOT NULL
+    data     DATE NOT NULL,
+    disciplina_id INTEGER NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+    autor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL
 );

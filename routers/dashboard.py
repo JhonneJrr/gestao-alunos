@@ -17,7 +17,7 @@ def situacao_do_aluno(aluno_id: int):
     return regras.resumo(medias, percentuais)
 
 
-@router.get("/dashboard", response_model=DashboardSaida, dependencies=[Depends(auth.exige_professor)])
+@router.get("/dashboard", response_model=DashboardSaida, dependencies=[Depends(auth.exige_equipe)])
 def dashboard():
     painel = regras.montar_dashboard(db.todos_alunos_resumo(), db.medias_por_aluno(), db.percentuais_por_aluno())
     painel["total_disciplinas"] = db.contar_disciplinas()

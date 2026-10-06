@@ -158,7 +158,7 @@ def criar_tabelas():
             id         SERIAL PRIMARY KEY,
             email      VARCHAR(120) UNIQUE NOT NULL,
             senha_hash TEXT NOT NULL,
-            perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('professor', 'aluno')),
+            perfil     VARCHAR(10) NOT NULL CHECK (perfil IN ('escola', 'professor', 'aluno')),
             aluno_id   INTEGER UNIQUE REFERENCES alunos(id) ON DELETE CASCADE
         )
     """)
@@ -243,6 +243,31 @@ def criar_tabelas():
     cursor.execute("""
         ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS
         senha_provisoria BOOLEAN NOT NULL DEFAULT FALSE
+    """)
+    cursor.execute("""
+        SELECT conname, pg_get_constraintdef(oid) AS definicao FROM pg_constraint
+        WHERE conrelid = 'usuarios'::regclass AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%perfil%'
+    """)
+    for constraint in cursor.fetchall():
+        if "'escola'" not in constraint["definicao"]:
+            cursor.execute(sql.SQL("ALTER TABLE usuarios DROP CONSTRAINT {}").format(
+                sql.Identifier(constraint["conname"])
+            ))
+            cursor.execute("""
+                ALTER TABLE usuarios ADD CONSTRAINT usuarios_perfil_check
+                CHECK (perfil IN ('escola', 'professor', 'aluno'))
+            """)
+            cursor.execute("UPDATE usuarios SET perfil = 'escola' WHERE perfil = 'professor'")
+    cursor.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS nome VARCHAR(100) NULL")
+    cursor.execute("""
+        ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
+        professor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL
+    """)
+    cursor.execute("""
+        ALTER TABLE avisos
+        ADD COLUMN IF NOT EXISTS disciplina_id INTEGER NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+        ADD COLUMN IF NOT EXISTS autor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL
     """)
 
     cursor.execute("SELECT 1 FROM disciplinas WHERE semestre_id IS NULL LIMIT 1")
@@ -471,7 +496,12 @@ def excluir_aluno(aluno_id):
 # CRUD de DISCIPLINAS  (Desafio 2)
 # --------------------------------------------------------------------------
 
-def inserir_disciplina(nome, carga_horaria):
+def professor_da_disciplina(disciplina_id):
+    disciplina = consultar("SELECT professor_id FROM disciplinas WHERE id = %s", (disciplina_id,), um=True)
+    return disciplina["professor_id"] if disciplina is not None else None
+
+
+def inserir_disciplina(nome, carga_horaria, professor_id=None):
     ativo = semestre_ativo()
     if ativo is None:
         raise ValueError("Crie um semestre antes")
@@ -479,11 +509,11 @@ def inserir_disciplina(nome, carga_horaria):
     cursor = conexao.cursor()
     cursor.execute(
         """
-        INSERT INTO disciplinas (nome, carga_horaria, semestre_id)
-        VALUES (%s, %s, %s)
-        RETURNING *
+        INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id)
+        VALUES (%s, %s, %s, %s)
+        RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome
         """,
-        (nome, carga_horaria, ativo["id"]),
+        (nome, carga_horaria, ativo["id"], professor_id),
     )
     disciplina = cursor.fetchone()
     conexao.commit()
@@ -498,13 +528,20 @@ def listar_disciplinas(q=None, pagina=1, tamanho=10):
     if q is not None:
         condicoes.append("nome ILIKE %s")
         valores.append(f"%{q}%")
-    return listar_paginado("disciplinas", condicoes, valores, "id", pagina, tamanho)
+    return listar_paginado(
+        """(SELECT d.*, u.nome AS professor_nome FROM disciplinas d
+            LEFT JOIN usuarios u ON u.id = d.professor_id) AS disciplinas""",
+        condicoes, valores, "id", pagina, tamanho,
+    )
 
 
 def buscar_disciplina(disciplina_id):
     conexao = conectar()
     cursor = conexao.cursor()
-    cursor.execute("SELECT * FROM disciplinas WHERE id = %s", (disciplina_id,))
+    cursor.execute("""
+        SELECT d.*, u.nome AS professor_nome FROM disciplinas d
+        LEFT JOIN usuarios u ON u.id = d.professor_id WHERE d.id = %s
+    """, (disciplina_id,))
     disciplina = cursor.fetchone()
     cursor.close()
     conexao.close()
@@ -514,7 +551,8 @@ def buscar_disciplina(disciplina_id):
 def atualizar_disciplina(disciplina_id, **campos):
     colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
     return executar_retornando(
-        f"UPDATE disciplinas SET {colunas} WHERE id = %s RETURNING *",
+        f"""UPDATE disciplinas SET {colunas} WHERE id = %s
+            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome""",
         tuple(campos.values()) + (disciplina_id,),
     )
 
@@ -607,8 +645,9 @@ def disciplinas_do_aluno(aluno_id):
     cursor = conexao.cursor()
     cursor.execute(
         """
-        SELECT disciplinas.*
+        SELECT disciplinas.*, usuarios.nome AS professor_nome
         FROM disciplinas
+        LEFT JOIN usuarios ON usuarios.id = disciplinas.professor_id
         JOIN matriculas ON matriculas.disciplina_id = disciplinas.id
         WHERE matriculas.aluno_id = %s
         ORDER BY disciplinas.id
@@ -625,10 +664,11 @@ def disciplinas_do_aluno(aluno_id):
 # USUARIOS (login)
 # --------------------------------------------------------------------------
 
-def inserir_usuario(email, senha_hash, perfil, aluno_id):
+def inserir_usuario(email, senha_hash, perfil, aluno_id, nome=None, senha_provisoria=False):
     return executar_retornando(
-        "INSERT INTO usuarios (email, senha_hash, perfil, aluno_id) VALUES (%s, %s, %s, %s) RETURNING *",
-        (email.lower(), senha_hash, perfil, aluno_id),
+        """INSERT INTO usuarios (email, senha_hash, perfil, aluno_id, nome, senha_provisoria)
+           VALUES (%s, %s, %s, %s, %s, %s) RETURNING *""",
+        (email.lower(), senha_hash, perfil, aluno_id, nome, senha_provisoria),
     )
 
 
@@ -638,6 +678,23 @@ def buscar_usuario_por_email(email):
 
 def buscar_usuario(usuario_id):
     return consultar("SELECT * FROM usuarios WHERE id = %s", (usuario_id,), um=True)
+
+
+def listar_professores():
+    professores = consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
+    for professor in professores:
+        professor["disciplinas"] = consultar(
+            "SELECT id, nome FROM disciplinas WHERE professor_id = %s ORDER BY id", (professor["id"],),
+        )
+    return professores
+
+
+def redefinir_senha_professor(professor_id, senha_hash):
+    return executar_retornando(
+        """UPDATE usuarios SET senha_hash = %s, senha_provisoria = TRUE
+           WHERE id = %s AND perfil = 'professor' RETURNING id""",
+        (senha_hash, professor_id),
+    )
 
 
 def redefinir_senha_aluno(aluno_id, senha_hash):

@@ -58,8 +58,27 @@ def fazer_login(cliente, email, senha="senha123"):
 
 @pytest.fixture
 def prof(cliente):
-    db.inserir_usuario("prof@escola.com", auth.gerar_hash("senha123"), "professor", None)
+    db.inserir_usuario("prof@escola.com", auth.gerar_hash("senha123"), "escola", None, nome="Secretaria")
     return fazer_login(cliente, "prof@escola.com")
+
+
+@pytest.fixture
+def escola(prof):
+    return prof
+
+
+@pytest.fixture
+def professor_a(cliente):
+    usuario = db.inserir_usuario("a@escola.com", auth.gerar_hash("senha123"), "professor", None, nome="Professor A")
+    disciplina = db.inserir_disciplina("Disciplina A", 40, usuario["id"])
+    return {"usuario": usuario, "disciplina": disciplina, "headers": fazer_login(cliente, "a@escola.com")}
+
+
+@pytest.fixture
+def professor_b(cliente):
+    usuario = db.inserir_usuario("b@escola.com", auth.gerar_hash("senha123"), "professor", None, nome="Professor B")
+    disciplina = db.inserir_disciplina("Disciplina B", 40, usuario["id"])
+    return {"usuario": usuario, "disciplina": disciplina, "headers": fazer_login(cliente, "b@escola.com")}
 
 
 @pytest.fixture

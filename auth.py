@@ -55,14 +55,34 @@ def usuario_atual(credenciais: HTTPAuthorizationCredentials = Depends(esquema)):
     return usuario
 
 
-def exige_professor(usuario=Depends(usuario_atual)):
-    if usuario["perfil"] != "professor":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acesso restrito ao professor")
+def exige_escola(usuario=Depends(usuario_atual)):
+    if usuario["perfil"] != "escola":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
     return usuario
 
 
-def pode_ver_aluno(aluno_id: int, usuario=Depends(usuario_atual)):
-    # professor vê qualquer aluno; aluno só a si mesmo
-    if usuario["perfil"] == "professor" or usuario["aluno_id"] == aluno_id:
+def exige_equipe(usuario=Depends(usuario_atual)):
+    if usuario["perfil"] not in ("escola", "professor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+    return usuario
+
+
+def exigir_professor_da_disciplina(disciplina_id, usuario):
+    if db.buscar_disciplina(disciplina_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    if usuario["perfil"] == "escola":
         return usuario
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Você só pode ver os seus próprios dados")
+    if usuario["perfil"] == "professor" and db.professor_da_disciplina(disciplina_id) == usuario["id"]:
+        return usuario
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para esta disciplina")
+
+
+def pode_ver_aluno(aluno_id: int, usuario=Depends(usuario_atual)):
+    if usuario["perfil"] == "escola" or (usuario["perfil"] == "aluno" and usuario["aluno_id"] == aluno_id):
+        return usuario
+    if usuario["perfil"] == "professor":
+        if db.buscar_aluno(aluno_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
+        if any(disciplina["professor_id"] == usuario["id"] for disciplina in db.disciplinas_do_aluno(aluno_id)):
+            return usuario
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")

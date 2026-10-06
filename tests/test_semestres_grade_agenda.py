@@ -91,7 +91,10 @@ def test_migracao_de_esquema_antigo_preserva_dados():
     disciplina = db.executar_retornando(inserir, ("Python", 40))
     outra = db.executar_retornando(inserir, ("Redes", 30))
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
-    usuario = db.inserir_usuario("ana@escola.com", "hash", "aluno", aluno["id"])
+    usuario = db.executar_retornando(
+        "INSERT INTO usuarios (email, senha_hash, perfil, aluno_id) VALUES (%s, %s, %s, %s) RETURNING *",
+        ("ana@escola.com", "hash", "aluno", aluno["id"]),
+    )
     db.matricular(aluno["id"], disciplina["id"])
     avaliacao = db.inserir_avaliacao(disciplina["id"], "P1", 100)
     db.lancar_nota(avaliacao["id"], aluno["id"], 8)
@@ -107,8 +110,8 @@ def test_migracao_de_esquema_antigo_preserva_dados():
     assert ativo["inicio"] == hoje - timedelta(days=30)
     assert ativo["fim"] == hoje + timedelta(days=120)
     assert db.consultar("SELECT * FROM semestres") == [ativo]
-    assert db.buscar_disciplina(disciplina["id"]) == {**disciplina, "semestre_id": ativo["id"]}
-    assert db.buscar_disciplina(outra["id"]) == {**outra, "semestre_id": ativo["id"]}
+    assert db.buscar_disciplina(disciplina["id"]) == {**disciplina, "semestre_id": ativo["id"], "professor_nome": None}
+    assert db.buscar_disciplina(outra["id"]) == {**outra, "semestre_id": ativo["id"], "professor_nome": None}
     assert db.buscar_usuario(usuario["id"]) == {**usuario, "senha_provisoria": False}
     assert db.listar_aulas(disciplina["id"]) == [{
         **aula, "hora_inicio": None, "hora_fim": None, "status": "agendada", "origem": "extra",
@@ -135,7 +138,7 @@ def test_migracao_reutiliza_semestre_ativo(semestre):
     assert disciplina["semestre_id"] is None
     db.criar_tabelas()
     db.criar_tabelas()
-    assert db.buscar_disciplina(disciplina["id"]) == {**disciplina, "semestre_id": semestre["id"]}
+    assert db.buscar_disciplina(disciplina["id"]) == {**disciplina, "semestre_id": semestre["id"], "professor_nome": None}
     assert db.consultar("SELECT * FROM semestres") == [semestre]
 
 
@@ -305,7 +308,7 @@ def test_aluno_nao_acessa_semestres(cliente, prof, criar_aluno_logado, semestre,
         }
     resposta = cliente.request(metodo, caminho, headers=aluno_headers, **argumentos)
     assert resposta.status_code == 403
-    assert resposta.json() == {"detail": "Acesso restrito ao professor"}
+    assert resposta.json() == {"detail": "Sem permissão"}
     resposta = cliente.request(metodo, caminho, headers=prof, **argumentos)
     assert resposta.status_code == (201 if metodo == "POST" else 200)
     if caminho == "/semestres" and metodo == "GET":
@@ -573,7 +576,7 @@ def test_grade_aluno_le_mas_so_professor_escreve(cliente, prof, criar_aluno_loga
     dados = {"itens": [item]}
     resposta = cliente.put(caminho, json=dados, headers=aluno_headers)
     assert resposta.status_code == 403
-    assert resposta.json() == {"detail": "Acesso restrito ao professor"}
+    assert resposta.json() == {"detail": "Sem permissão"}
     resposta = cliente.put(caminho, json=dados, headers=prof)
     assert resposta.status_code == 200
     assert resposta.json()["itens"] == [item]
@@ -1015,7 +1018,7 @@ def test_rotas_agenda_exigem_professor(cliente, prof, criar_aluno_logado, metodo
     }
     resposta = cliente.request(metodo, caminhos[rota], headers=aluno_headers if perfil else {}, **argumentos[rota])
     assert resposta.status_code == (403 if perfil else 401)
-    assert resposta.json() == {"detail": "Acesso restrito ao professor" if perfil else "Não autenticado"}
+    assert resposta.json() == {"detail": "Sem permissão" if perfil else "Não autenticado"}
     assert db.listar_aulas(disciplina["id"]) == [aula]
     resposta = cliente.request(metodo, caminhos[rota], headers=prof, **argumentos[rota])
     assert resposta.status_code == (201 if metodo == "POST" else 200)
