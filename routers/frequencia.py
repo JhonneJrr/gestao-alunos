@@ -14,13 +14,21 @@ professor = [Depends(auth.exige_professor)]
 
 
 def _exige_disciplina(disciplina_id):
-    if db.buscar_disciplina(disciplina_id) is None:
+    disciplina = db.buscar_disciplina(disciplina_id)
+    if disciplina is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    return disciplina
 
 
 @router.put("/disciplinas/{disciplina_id}/chamada", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada):
-    _exige_disciplina(disciplina_id)
+    disciplina = _exige_disciplina(disciplina_id)
+    semestre = db.buscar_semestre(disciplina["semestre_id"])
+    if semestre["encerrado_em"] is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    aula = db.buscar_aula_do_dia(disciplina_id, dados.data)
+    if aula is not None and aula["status"] == "cancelada":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aula cancelada")
     try:
         db.registrar_chamada(disciplina_id, dados.data, [p.model_dump() for p in dados.presencas])
     except ForeignKeyViolation:

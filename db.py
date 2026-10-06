@@ -683,6 +683,70 @@ def avaliacoes_pendentes():
 # FREQUENCIA (aulas e presencas)
 # --------------------------------------------------------------------------
 
+def agenda_do_dia(data):
+    return consultar(
+        """
+        SELECT a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.data,
+               to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem,
+               EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita,
+               (SELECT COUNT(*) FROM presencas p WHERE p.aula_id = a.id AND p.presente) AS presentes,
+               (SELECT COUNT(*) FROM matriculas m WHERE m.disciplina_id = a.disciplina_id) AS total
+        FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
+        WHERE a.data = %s
+        ORDER BY a.hora_inicio NULLS LAST, d.nome, a.id
+        """,
+        (data,),
+    )
+
+
+def agenda_do_mes(inicio):
+    return consultar(
+        """
+        SELECT a.data, a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.status,
+               EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita
+        FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
+        WHERE a.data >= %s AND a.data < (%s::date + INTERVAL '1 month')
+        ORDER BY a.data, a.hora_inicio NULLS LAST, d.nome, a.id
+        """,
+        (inicio, inicio),
+    )
+
+
+def inserir_aula(disciplina_id, data, hora_inicio=None, hora_fim=None):
+    return executar_retornando(
+        """
+        INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
+        VALUES (%s, %s, %s, %s, 'extra')
+        RETURNING id, disciplina_id, data, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
+                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem
+        """,
+        (disciplina_id, data, hora_inicio, hora_fim),
+    )
+
+
+def buscar_aula(aula_id):
+    return consultar("SELECT * FROM aulas WHERE id = %s", (aula_id,), um=True)
+
+
+def buscar_aula_do_dia(disciplina_id, data):
+    return consultar(
+        "SELECT * FROM aulas WHERE disciplina_id = %s AND data = %s", (disciplina_id, data), um=True,
+    )
+
+
+def atualizar_aula(aula_id, **campos):
+    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+    return executar_retornando(
+        f"""
+        UPDATE aulas SET {colunas} WHERE id = %s
+        RETURNING id, disciplina_id, data, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
+                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem
+        """,
+        tuple(campos.values()) + (aula_id,),
+    )
+
+
 def registrar_chamada(disciplina_id, data, presencas):
     # uma transacao so: se algum aluno nao existir, nada e gravado
     conexao = conectar()

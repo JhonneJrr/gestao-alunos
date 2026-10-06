@@ -594,3 +594,450 @@ def test_grade_exige_autenticacao(cliente, prof, metodo):
     resposta = cliente.request(metodo, caminho, headers=prof, **argumentos)
     assert resposta.status_code == 200
     assert resposta.json() == ({"itens": [], "aulas_geradas": 0} if metodo == "PUT" else [])
+
+
+def test_agenda_do_dia_ordena_horarios_e_conta_chamada_e_matriculados(cliente, prof):
+    hoje = date.today()
+    redes = db.inserir_disciplina("Redes", 30)
+    python = db.inserir_disciplina("Python", 40)
+    algebra = db.inserir_disciplina("Algebra", 40)
+    sem_hora = db.inserir_disciplina("Sem horario", 20)
+    outra_sem_hora = db.inserir_disciplina("Outra sem horario", 20)
+    ana = db.inserir_aluno("Ana", 20, "1", 0)
+    bia = db.inserir_aluno("Bia", 21, "2", 0)
+    db.matricular(ana["id"], redes["id"])
+    db.matricular(bia["id"], redes["id"])
+    db.matricular(bia["id"], python["id"])
+    inserir = "INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem, status) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *"
+    tarde = db.executar_retornando(inserir, (redes["id"], hoje, "10:00", "11:00", "grade", "agendada"))
+    cedo = db.executar_retornando(inserir, (python["id"], hoje, "08:00", "09:00", "extra", "agendada"))
+    empate = db.executar_retornando(inserir, (algebra["id"], hoje, "08:00", "09:00", "grade", "agendada"))
+    sem = db.executar_retornando(inserir, (sem_hora["id"], hoje, None, None, "extra", "cancelada"))
+    outra = db.executar_retornando(inserir, (outra_sem_hora["id"], hoje, None, None, "extra", "agendada"))
+    db.registrar_chamada(redes["id"], hoje, [
+        {"aluno_id": ana["id"], "presente": True}, {"aluno_id": bia["id"], "presente": False},
+    ])
+    db.registrar_chamada(python["id"], hoje, [{"aluno_id": bia["id"], "presente": False}])
+    amanha = hoje + timedelta(days=1)
+    db.executar_retornando(inserir, (redes["id"], amanha, "07:00", "08:00", "extra", "agendada"))
+
+    resposta = cliente.get("/agenda", params={"data": hoje.isoformat()}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == [
+        {"aula_id": empate["id"], "disciplina_id": algebra["id"], "disciplina_nome": "Algebra",
+         "data": hoje.isoformat(), "hora_inicio": "08:00", "hora_fim": "09:00", "status": "agendada",
+         "origem": "grade", "chamada_feita": False, "presentes": 0, "total": 0},
+        {"aula_id": cedo["id"], "disciplina_id": python["id"], "disciplina_nome": "Python",
+         "data": hoje.isoformat(), "hora_inicio": "08:00", "hora_fim": "09:00", "status": "agendada",
+         "origem": "extra", "chamada_feita": True, "presentes": 0, "total": 1},
+        {"aula_id": tarde["id"], "disciplina_id": redes["id"], "disciplina_nome": "Redes",
+         "data": hoje.isoformat(), "hora_inicio": "10:00", "hora_fim": "11:00", "status": "agendada",
+         "origem": "grade", "chamada_feita": True, "presentes": 1, "total": 2},
+        {"aula_id": outra["id"], "disciplina_id": outra_sem_hora["id"], "disciplina_nome": "Outra sem horario",
+         "data": hoje.isoformat(), "hora_inicio": None, "hora_fim": None, "status": "agendada",
+         "origem": "extra", "chamada_feita": False, "presentes": 0, "total": 0},
+        {"aula_id": sem["id"], "disciplina_id": sem_hora["id"], "disciplina_nome": "Sem horario",
+         "data": hoje.isoformat(), "hora_inicio": None, "hora_fim": None, "status": "cancelada",
+         "origem": "extra", "chamada_feita": False, "presentes": 0, "total": 0},
+    ]
+    outro_dia = cliente.get("/agenda", params={"data": amanha.isoformat()}, headers=prof)
+    assert outro_dia.status_code == 200
+    assert len(outro_dia.json()) == 1
+    assert outro_dia.json()[0]["disciplina_id"] == redes["id"]
+    vazio = cliente.get("/agenda", params={"data": (amanha + timedelta(days=1)).isoformat()}, headers=prof)
+    assert vazio.status_code == 200
+    assert vazio.json() == []
+
+
+def test_agenda_mes_agrupa_dias_e_filtra_limites_do_mes(cliente, prof):
+    inicio = date.today().replace(day=1)
+    proximo = (inicio + timedelta(days=32)).replace(day=1)
+    fim = proximo - timedelta(days=1)
+    python = db.inserir_disciplina("Python", 40)
+    redes = db.inserir_disciplina("Redes", 30)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    inserir = "INSERT INTO aulas (disciplina_id, data, hora_inicio, status) VALUES (%s, %s, %s, %s) RETURNING *"
+    ultima = db.executar_retornando(inserir, (python["id"], fim, None, "cancelada"))
+    tarde = db.executar_retornando(inserir, (redes["id"], inicio, "10:00", "agendada"))
+    cedo = db.executar_retornando(inserir, (python["id"], inicio, "08:00", "agendada"))
+    anterior = db.executar_retornando(inserir, (python["id"], inicio - timedelta(days=1), None, "agendada"))
+    seguinte = db.executar_retornando(inserir, (python["id"], proximo, None, "agendada"))
+    db.registrar_chamada(python["id"], inicio, [{"aluno_id": aluno["id"], "presente": False}])
+    resposta = cliente.get("/agenda/mes", params={"mes": inicio.strftime("%Y-%m")}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == [
+        {"data": inicio.isoformat(), "aulas": [
+            {"aula_id": cedo["id"], "disciplina_id": python["id"], "disciplina_nome": "Python",
+             "status": "agendada", "chamada_feita": True},
+            {"aula_id": tarde["id"], "disciplina_id": redes["id"], "disciplina_nome": "Redes",
+             "status": "agendada", "chamada_feita": False},
+        ]},
+        {"data": fim.isoformat(), "aulas": [
+            {"aula_id": ultima["id"], "disciplina_id": python["id"], "disciplina_nome": "Python",
+             "status": "cancelada", "chamada_feita": False},
+        ]},
+    ]
+    for dia, aula in [(inicio - timedelta(days=1), anterior), (proximo, seguinte)]:
+        outro = cliente.get("/agenda/mes", params={"mes": dia.strftime("%Y-%m")}, headers=prof)
+        assert outro.status_code == 200
+        assert outro.json() == [{"data": dia.isoformat(), "aulas": [
+            {"aula_id": aula["id"], "disciplina_id": python["id"], "disciplina_nome": "Python",
+             "status": "agendada", "chamada_feita": False},
+        ]}]
+    vazio = cliente.get("/agenda/mes", params={"mes": (proximo + timedelta(days=32)).strftime("%Y-%m")}, headers=prof)
+    assert vazio.status_code == 200
+    assert vazio.json() == []
+
+
+@pytest.mark.parametrize("mes", ["2026-00", "2026-13", "2026-1", "26-10", "2026-10-01", "texto", "0000-01"])
+def test_agenda_mes_invalido_da_422_e_valido_da_200(cliente, prof, mes):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], hoje),
+    )
+    resposta = cliente.get("/agenda/mes", params={"mes": mes}, headers=prof)
+    assert resposta.status_code == 422
+    resposta = cliente.get("/agenda/mes", params={"mes": hoje.strftime("%Y-%m")}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == [{"data": hoje.isoformat(), "aulas": [
+        {"aula_id": aula["id"], "disciplina_id": disciplina["id"], "disciplina_nome": "Python",
+         "status": "agendada", "chamada_feita": False},
+    ]}]
+
+
+@pytest.mark.parametrize("horarios", [{}, {"hora_inicio": "08:00", "hora_fim": "09:00"}])
+def test_criar_aula_extra_dentro_do_semestre(cliente, prof, horarios):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    dados = {"data": hoje.isoformat(), **horarios}
+    resposta = cliente.post(f"/disciplinas/{disciplina['id']}/aulas", json=dados, headers=prof)
+    assert resposta.status_code == 201
+    aula = resposta.json()
+    assert aula == {
+        "id": aula["id"], "disciplina_id": disciplina["id"], "data": hoje.isoformat(),
+        "hora_inicio": horarios.get("hora_inicio"), "hora_fim": horarios.get("hora_fim"),
+        "status": "agendada", "origem": "extra",
+    }
+    gravada = db.listar_aulas(disciplina["id"])
+    assert len(gravada) == 1
+    assert gravada[0]["id"] == aula["id"]
+    assert gravada[0]["origem"] == "extra"
+    assert gravada[0]["data"] == hoje
+    assert gravada[0]["hora_inicio"] == (time(8) if horarios else None)
+    assert gravada[0]["hora_fim"] == (time(9) if horarios else None)
+
+
+@pytest.mark.parametrize("limite, dias", [("inicio", -1), ("fim", 1)])
+def test_extra_fora_do_semestre_da_422_e_no_limite_cria(cliente, prof, semestre, limite, dias):
+    disciplina = db.inserir_disciplina("Python", 40)
+    caminho = f"/disciplinas/{disciplina['id']}/aulas"
+    data = semestre[limite] + timedelta(days=dias)
+    dados = {"data": data.isoformat(), "hora_inicio": "08:00", "hora_fim": "09:00"}
+    resposta = cliente.post(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 422
+    assert resposta.json() == {"detail": "Data fora do semestre"}
+    assert db.listar_aulas(disciplina["id"]) == []
+    db.executar(f"UPDATE semestres SET {limite} = %s WHERE id = %s", (data, semestre["id"]))
+    resposta = cliente.post(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 201
+    assert resposta.json()["data"] == dados["data"]
+    assert resposta.json()["hora_inicio"] == "08:00"
+    assert db.listar_aulas(disciplina["id"])[0]["data"] == data
+
+
+def test_extra_duplicada_da_409_e_cria_quando_data_fica_livre(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    grade = db.salvar_grade(disciplina["id"], [
+        {"dia_semana": hoje.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"},
+    ])
+    assert grade > 0
+    aulas = db.listar_aulas(disciplina["id"])
+    caminho = f"/disciplinas/{disciplina['id']}/aulas"
+    dados = {"data": hoje.isoformat(), "hora_inicio": "10:00", "hora_fim": "11:00"}
+    resposta = cliente.post(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Já existe aula nessa data"}
+    assert db.listar_aulas(disciplina["id"]) == aulas
+    db.executar("DELETE FROM aulas WHERE id = %s", (aulas[0]["id"],))
+    resposta = cliente.post(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 201
+    assert resposta.json()["origem"] == "extra"
+    assert resposta.json()["hora_inicio"] == "10:00"
+
+
+def test_extra_semestre_encerrado_da_409_e_aberto_cria(cliente, prof, semestre):
+    disciplina = db.inserir_disciplina("Python", 40)
+    caminho = f"/disciplinas/{disciplina['id']}/aulas"
+    dados = {"data": date.today().isoformat()}
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    resposta = cliente.post(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Semestre encerrado"}
+    assert db.listar_aulas(disciplina["id"]) == []
+    db.executar("UPDATE semestres SET encerrado_em = NULL WHERE id = %s", (semestre["id"],))
+    resposta = cliente.post(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 201
+    assert resposta.json()["data"] == dados["data"]
+
+
+def test_extra_disciplina_inexistente_da_404_e_existente_cria(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    dados = {"data": date.today().isoformat()}
+    resposta = cliente.post("/disciplinas/999/aulas", json=dados, headers=prof)
+    assert resposta.status_code == 404
+    assert resposta.json() == {"detail": "Disciplina não encontrada"}
+    resposta = cliente.post(f"/disciplinas/{disciplina['id']}/aulas", json=dados, headers=prof)
+    assert resposta.status_code == 201
+    assert resposta.json()["disciplina_id"] == disciplina["id"]
+
+
+def test_patch_aula_cancela_reativa_e_atualiza_horarios_sem_apagar(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem) VALUES (%s, %s, '08:00', '09:00', 'grade') RETURNING *",
+        (disciplina["id"], hoje),
+    )
+    caminho = f"/aulas/{aula['id']}"
+    resposta = cliente.patch(caminho, json={"status": "cancelada"}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == {
+        "id": aula["id"], "disciplina_id": disciplina["id"], "data": hoje.isoformat(),
+        "hora_inicio": "08:00", "hora_fim": "09:00", "status": "cancelada", "origem": "grade",
+    }
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "status": "cancelada"}]
+    resposta = cliente.patch(caminho, json={"status": "agendada", "hora_inicio": "10:00", "hora_fim": "11:00"}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == {
+        "id": aula["id"], "disciplina_id": disciplina["id"], "data": hoje.isoformat(),
+        "hora_inicio": "10:00", "hora_fim": "11:00", "status": "agendada", "origem": "grade",
+    }
+    assert db.listar_aulas(disciplina["id"])[0]["hora_inicio"] == time(10)
+    resposta = cliente.patch(caminho, json={"hora_inicio": None, "hora_fim": None}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["hora_inicio"] is None
+    assert resposta.json()["hora_fim"] is None
+    assert resposta.json()["status"] == "agendada"
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "hora_inicio": None, "hora_fim": None}]
+
+
+@pytest.mark.parametrize("dados", [{}, {"status": "invalido"}, {"status": None}, {"data": None}])
+def test_patch_aula_rejeita_corpo_vazio_e_campos_invalidos(cliente, prof, dados):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], date.today()),
+    )
+    caminho = f"/aulas/{aula['id']}"
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 422
+    assert db.listar_aulas(disciplina["id"]) == [aula]
+    resposta = cliente.patch(caminho, json={"status": "cancelada"}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["status"] == "cancelada"
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "status": "cancelada"}]
+
+
+def test_remarcar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    db.matricular(aluno["id"], disciplina["id"])
+    hoje = date.today()
+    db.registrar_chamada(disciplina["id"], hoje, [{"aluno_id": aluno["id"], "presente": False}])
+    aula = db.listar_aulas(disciplina["id"])[0]
+    caminho = f"/aulas/{aula['id']}"
+    dados = {"data": (hoje + timedelta(days=1)).isoformat(), "hora_inicio": "10:00"}
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Aula já tem presenças"}
+    assert db.listar_aulas(disciplina["id"]) == [aula]
+    assert db.presencas_do_dia(disciplina["id"], hoje) == [{"aluno_id": aluno["id"], "presente": False}]
+    db.executar("DELETE FROM presencas WHERE aula_id = %s", (aula["id"],))
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json() == {
+        "id": aula["id"], "disciplina_id": disciplina["id"], "data": dados["data"],
+        "hora_inicio": "10:00", "hora_fim": None, "status": "agendada", "origem": "extra",
+    }
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": hoje + timedelta(days=1), "hora_inicio": time(10)}]
+
+
+def test_remarcar_data_ocupada_da_409_e_livre_da_200(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    inserir = "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *"
+    aula = db.executar_retornando(inserir, (disciplina["id"], hoje))
+    outra = db.executar_retornando(inserir, (disciplina["id"], hoje + timedelta(days=1)))
+    caminho = f"/aulas/{aula['id']}"
+    dados = {"data": outra["data"].isoformat(), "status": "cancelada"}
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Já existe aula nessa data"}
+    assert db.listar_aulas(disciplina["id"]) == [aula, outra]
+    db.executar("DELETE FROM aulas WHERE id = %s", (outra["id"],))
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["data"] == dados["data"]
+    assert resposta.json()["status"] == "cancelada"
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": outra["data"], "status": "cancelada"}]
+
+
+def test_patch_aula_inexistente_da_404_e_existente_da_200(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], date.today()),
+    )
+    resposta = cliente.patch("/aulas/999", json={"status": "cancelada"}, headers=prof)
+    assert resposta.status_code == 404
+    assert resposta.json() == {"detail": "Aula não encontrada"}
+    resposta = cliente.patch(f"/aulas/{aula['id']}", json={"status": "cancelada"}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["id"] == aula["id"]
+    assert resposta.json()["status"] == "cancelada"
+
+
+def test_patch_semestre_encerrado_da_409_e_aberto_da_200(cliente, prof, semestre):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], date.today()),
+    )
+    caminho = f"/aulas/{aula['id']}"
+    dados = {"status": "cancelada"}
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Semestre encerrado"}
+    assert db.listar_aulas(disciplina["id"]) == [aula]
+    db.executar("UPDATE semestres SET encerrado_em = NULL WHERE id = %s", (semestre["id"],))
+    resposta = cliente.patch(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["status"] == "cancelada"
+
+
+def test_cancelar_bloqueia_chamada_e_reativar_permite_mesma_chamada(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    db.matricular(aluno["id"], disciplina["id"])
+    hoje = date.today()
+    criada = cliente.post(f"/disciplinas/{disciplina['id']}/aulas", json={"data": hoje.isoformat()}, headers=prof)
+    assert criada.status_code == 201
+    aula_id = criada.json()["id"]
+    cancelada = cliente.patch(f"/aulas/{aula_id}", json={"status": "cancelada"}, headers=prof)
+    assert cancelada.status_code == 200
+    assert cancelada.json()["status"] == "cancelada"
+    caminho = f"/disciplinas/{disciplina['id']}/chamada"
+    dados = {"data": hoje.isoformat(), "presencas": [{"aluno_id": aluno["id"], "presente": True}]}
+    resposta = cliente.put(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Aula cancelada"}
+    assert db.presencas_do_dia(disciplina["id"], hoje) == []
+    assert db.listar_aulas(disciplina["id"])[0]["status"] == "cancelada"
+    reativada = cliente.patch(f"/aulas/{aula_id}", json={"status": "agendada"}, headers=prof)
+    assert reativada.status_code == 200
+    assert reativada.json()["status"] == "agendada"
+    resposta = cliente.put(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 204
+    assert db.presencas_do_dia(disciplina["id"], hoje) == dados["presencas"]
+    assert len(db.listar_aulas(disciplina["id"])) == 1
+    assert db.listar_aulas(disciplina["id"])[0]["id"] == aula_id
+
+
+@pytest.mark.parametrize("aula_existente", [False, True])
+def test_chamada_semestre_encerrado_da_409_e_aberto_da_204(cliente, prof, semestre, aula_existente):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    hoje = date.today()
+    if aula_existente:
+        db.executar("INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s)", (disciplina["id"], hoje))
+    aulas = db.listar_aulas(disciplina["id"])
+    caminho = f"/disciplinas/{disciplina['id']}/chamada"
+    dados = {"data": hoje.isoformat(), "presencas": [{"aluno_id": aluno["id"], "presente": True}]}
+    db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
+    resposta = cliente.put(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Semestre encerrado"}
+    assert db.listar_aulas(disciplina["id"]) == aulas
+    assert db.presencas_do_dia(disciplina["id"], hoje) == []
+    db.executar("UPDATE semestres SET encerrado_em = NULL WHERE id = %s", (semestre["id"],))
+    resposta = cliente.put(caminho, json=dados, headers=prof)
+    assert resposta.status_code == 204
+    assert db.presencas_do_dia(disciplina["id"], hoje) == dados["presencas"]
+    assert len(db.listar_aulas(disciplina["id"])) == 1
+    assert db.listar_aulas(disciplina["id"])[0]["origem"] == "extra"
+
+
+@pytest.mark.parametrize("metodo, rota", [
+    ("GET", "dia"), ("GET", "mes"), ("POST", "extra"), ("PATCH", "aula"),
+])
+@pytest.mark.parametrize("perfil", ["aluno", None])
+def test_rotas_agenda_exigem_professor(cliente, prof, criar_aluno_logado, metodo, rota, perfil):
+    _, aluno_headers = criar_aluno_logado()
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], hoje),
+    )
+    caminhos = {
+        "dia": "/agenda", "mes": "/agenda/mes",
+        "extra": f"/disciplinas/{disciplina['id']}/aulas", "aula": f"/aulas/{aula['id']}",
+    }
+    argumentos = {
+        "dia": {"params": {"data": hoje.isoformat()}},
+        "mes": {"params": {"mes": hoje.strftime("%Y-%m")}},
+        "extra": {"json": {"data": (hoje + timedelta(days=1)).isoformat()}},
+        "aula": {"json": {"status": "cancelada"}},
+    }
+    resposta = cliente.request(metodo, caminhos[rota], headers=aluno_headers if perfil else {}, **argumentos[rota])
+    assert resposta.status_code == (403 if perfil else 401)
+    assert resposta.json() == {"detail": "Acesso restrito ao professor" if perfil else "Não autenticado"}
+    assert db.listar_aulas(disciplina["id"]) == [aula]
+    resposta = cliente.request(metodo, caminhos[rota], headers=prof, **argumentos[rota])
+    assert resposta.status_code == (201 if metodo == "POST" else 200)
+    if rota == "dia":
+        assert resposta.json()[0]["aula_id"] == aula["id"]
+    elif rota == "mes":
+        assert resposta.json()[0]["aulas"][0]["aula_id"] == aula["id"]
+    elif rota == "extra":
+        assert resposta.json()["origem"] == "extra"
+        assert resposta.json()["data"] == argumentos[rota]["json"]["data"]
+    else:
+        assert resposta.json()["status"] == "cancelada"
+
+
+@pytest.mark.parametrize("metodo", ["POST", "PATCH"])
+@pytest.mark.parametrize("campo, hora", [("hora_inicio", "8:00"), ("hora_fim", "24:00"), ("hora_inicio", "08:00:00")])
+def test_aula_rejeita_hora_fora_do_formato_hh_mm(cliente, prof, metodo, campo, hora):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    dados = {campo: hora}
+    if metodo == "POST":
+        caminho = f"/disciplinas/{disciplina['id']}/aulas"
+        dados["data"] = hoje.isoformat()
+    else:
+        aula = db.executar_retornando(
+            "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], hoje),
+        )
+        caminho = f"/aulas/{aula['id']}"
+    aulas = db.listar_aulas(disciplina["id"])
+    resposta = cliente.request(metodo, caminho, json=dados, headers=prof)
+    assert resposta.status_code == 422
+    assert db.listar_aulas(disciplina["id"]) == aulas
+    dados[campo] = "08:00"
+    resposta = cliente.request(metodo, caminho, json=dados, headers=prof)
+    assert resposta.status_code == (201 if metodo == "POST" else 200)
+    assert resposta.json()[campo] == "08:00"
+    assert db.listar_aulas(disciplina["id"])[0][campo] == time(8)
+
+
+def test_agenda_data_invalida_da_422_e_valida_da_200(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    aula = db.executar_retornando(
+        "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *", (disciplina["id"], hoje),
+    )
+    resposta = cliente.get("/agenda", params={"data": "texto"}, headers=prof)
+    assert resposta.status_code == 422
+    resposta = cliente.get("/agenda", params={"data": hoje.isoformat()}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()[0]["aula_id"] == aula["id"]

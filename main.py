@@ -26,6 +26,7 @@ import auth
 import db
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
+from routers import agenda as rota_agenda
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, DisciplinaEntrada, DisciplinaSaida, Pagina
 
 app = FastAPI(title="Gestão de Alunos")
@@ -43,6 +44,7 @@ app.include_router(rota_frequencia.router)
 app.include_router(rota_avisos.router)
 app.include_router(rota_dashboard.router)
 app.include_router(rota_semestres.router)
+app.include_router(rota_agenda.router)
 
 professor = [Depends(auth.exige_professor)]
 

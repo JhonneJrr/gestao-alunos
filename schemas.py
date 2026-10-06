@@ -214,6 +214,63 @@ class AulaSaida(BaseModel):
     data: date
 
 
+class AulaEntrada(BaseModel):
+    data: date
+    hora_inicio: Optional[str] = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    hora_fim: Optional[str] = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+class AulaAtualizacao(BaseModel):
+    status: Optional[Literal["agendada", "cancelada"]] = None
+    data: Optional[date] = None
+    hora_inicio: Optional[str] = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    hora_fim: Optional[str] = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+    @model_validator(mode="after")
+    def validar_campos(self):
+        campos = self.model_dump(exclude_unset=True)
+        if not campos:
+            raise ValueError("Informe ao menos um campo")
+        for campo in ("status", "data"):
+            if campo in campos and campos[campo] is None:
+                raise ValueError(f"{campo} não pode ser nulo")
+        return self
+
+
+class AulaDetalheSaida(AulaSaida):
+    hora_inicio: Optional[str]
+    hora_fim: Optional[str]
+    status: Literal["agendada", "cancelada"]
+    origem: Literal["grade", "extra"]
+
+
+class AgendaItem(BaseModel):
+    aula_id: int
+    disciplina_id: int
+    disciplina_nome: str
+    data: date
+    hora_inicio: Optional[str]
+    hora_fim: Optional[str]
+    status: Literal["agendada", "cancelada"]
+    origem: Literal["grade", "extra"]
+    chamada_feita: bool
+    presentes: int
+    total: int
+
+
+class AgendaAulaMes(BaseModel):
+    aula_id: int
+    disciplina_id: int
+    disciplina_nome: str
+    status: Literal["agendada", "cancelada"]
+    chamada_feita: bool
+
+
+class AgendaDiaMes(BaseModel):
+    data: date
+    aulas: List[AgendaAulaMes]
+
+
 class FrequenciaDaMateria(BaseModel):
     disciplina: DisciplinaSaida
     percentual: Optional[float]
