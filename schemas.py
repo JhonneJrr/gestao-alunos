@@ -80,6 +80,37 @@ class SemestreSaida(SemestreEntrada):
 
 
 # --------------------------------------------------------------------------
+# GRADE
+# --------------------------------------------------------------------------
+
+class GradeItem(BaseModel):
+    dia_semana: int = Field(ge=1, le=7)
+    hora_inicio: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    hora_fim: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+    @model_validator(mode="after")
+    def validar_horarios(self):
+        if self.hora_fim <= self.hora_inicio:
+            raise ValueError("O fim deve ser depois do início")
+        return self
+
+
+class GradeEntrada(BaseModel):
+    itens: List[GradeItem]
+
+    @model_validator(mode="after")
+    def validar_duplicados(self):
+        chaves = [(item.dia_semana, item.hora_inicio) for item in self.itens]
+        if len(chaves) != len(set(chaves)):
+            raise ValueError("Itens duplicados na grade")
+        return self
+
+
+class GradeSaida(GradeEntrada):
+    aulas_geradas: int
+
+
+# --------------------------------------------------------------------------
 # AUTH
 # --------------------------------------------------------------------------
 

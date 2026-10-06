@@ -22,6 +22,7 @@ referência ao escrever criar_tabelas().
 """
 
 import os
+from datetime import date, timedelta
 import psycopg2
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
@@ -280,6 +281,73 @@ def semestre_ativo():
 
 def listar_semestres():
     return consultar("SELECT * FROM semestres ORDER BY id DESC")
+
+
+def buscar_semestre(semestre_id):
+    return consultar("SELECT * FROM semestres WHERE id = %s", (semestre_id,), um=True)
+
+
+# --------------------------------------------------------------------------
+# GRADE
+# --------------------------------------------------------------------------
+
+def listar_grade(disciplina_id):
+    return consultar(
+        """
+        SELECT dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(hora_fim, 'HH24:MI') AS hora_fim
+        FROM grade WHERE disciplina_id = %s ORDER BY dia_semana, hora_inicio
+        """,
+        (disciplina_id,),
+    )
+
+
+def salvar_grade(disciplina_id, itens):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            """
+            SELECT s.inicio, s.fim FROM semestres s
+            JOIN disciplinas d ON d.semestre_id = s.id WHERE d.id = %s
+            """,
+            (disciplina_id,),
+        )
+        semestre = cursor.fetchone()
+        cursor.execute("DELETE FROM grade WHERE disciplina_id = %s", (disciplina_id,))
+        itens = sorted(itens, key=lambda item: (item["dia_semana"], item["hora_inicio"]))
+        for item in itens:
+            cursor.execute(
+                "INSERT INTO grade (disciplina_id, dia_semana, hora_inicio, hora_fim) VALUES (%s, %s, %s, %s)",
+                (disciplina_id, item["dia_semana"], item["hora_inicio"], item["hora_fim"]),
+            )
+        hoje = date.today()
+        cursor.execute(
+            """
+            DELETE FROM aulas WHERE disciplina_id = %s AND origem = 'grade' AND data >= %s
+            AND NOT EXISTS (SELECT 1 FROM presencas WHERE aula_id = aulas.id)
+            """,
+            (disciplina_id, hoje),
+        )
+        aulas_geradas = 0
+        dia = max(semestre["inicio"], hoje)
+        while dia <= semestre["fim"]:
+            for item in itens:
+                if dia.isoweekday() == item["dia_semana"]:
+                    cursor.execute(
+                        """
+                        INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
+                        VALUES (%s, %s, %s, %s, 'grade')
+                        ON CONFLICT (disciplina_id, data) DO NOTHING
+                        """,
+                        (disciplina_id, dia, item["hora_inicio"], item["hora_fim"]),
+                    )
+                    aulas_geradas += cursor.rowcount
+            dia += timedelta(days=1)
+        conexao.commit()
+        return aulas_geradas
+    finally:
+        conexao.close()
 
 
 # --------------------------------------------------------------------------

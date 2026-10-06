@@ -5,7 +5,7 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
-from schemas import SemestreEntrada, SemestreSaida
+from schemas import GradeEntrada, GradeItem, GradeSaida, SemestreEntrada, SemestreSaida
 
 router = APIRouter(tags=["semestres"])
 professor = [Depends(auth.exige_professor)]
@@ -33,3 +33,22 @@ def semestre_atual():
     if ativo is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Semestre ativo não encontrado")
     return ativo
+
+
+@router.put("/disciplinas/{disciplina_id}/grade", response_model=GradeSaida, dependencies=professor)
+def salvar_grade(disciplina_id: int, dados: GradeEntrada):
+    disciplina = db.buscar_disciplina(disciplina_id)
+    if disciplina is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    semestre = db.buscar_semestre(disciplina["semestre_id"])
+    if semestre["encerrado_em"] is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
+    aulas_geradas = db.salvar_grade(disciplina_id, [item.model_dump() for item in dados.itens])
+    return {"itens": db.listar_grade(disciplina_id), "aulas_geradas": aulas_geradas}
+
+
+@router.get("/disciplinas/{disciplina_id}/grade", response_model=List[GradeItem], dependencies=[Depends(auth.usuario_atual)])
+def listar_grade(disciplina_id: int):
+    if db.buscar_disciplina(disciplina_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
+    return db.listar_grade(disciplina_id)
