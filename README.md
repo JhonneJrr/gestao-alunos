@@ -124,11 +124,35 @@ o aluno só pode consultar o seu `aluno_id`.
 | DELETE | `/avisos/{aviso_id}` | Professor |
 | GET | `/alunos/{aluno_id}/situacao` | Professor ou próprio aluno |
 | GET | `/dashboard` | Professor |
+| POST | `/semestres` | Professor |
+| GET | `/semestres` | Professor |
+| GET | `/semestres/atual` | Professor |
+| PUT | `/disciplinas/{disciplina_id}/grade` | Professor |
+| GET | `/disciplinas/{disciplina_id}/grade` | Professor ou aluno |
+| GET | `/agenda?data=AAAA-MM-DD` | Professor |
+| GET | `/agenda/mes?mes=AAAA-MM` | Professor |
+| POST | `/disciplinas/{disciplina_id}/aulas` | Professor |
+| PATCH | `/aulas/{aula_id}` | Professor |
+| PATCH | `/disciplinas/{disciplina_id}` | Professor |
+| PATCH | `/avisos/{aviso_id}` | Professor |
+| DELETE | `/alunos/{aluno_id}/matricular/{disciplina_id}` | Professor |
+| DELETE | `/avaliacoes/{avaliacao_id}/notas/{aluno_id}` | Professor |
+| POST | `/alunos/{aluno_id}/redefinir-senha` | Professor |
+| POST | `/auth/trocar-senha` | Professor ou aluno |
+| GET | `/alunos/{aluno_id}/boletim.csv` | Professor ou próprio aluno |
+| GET | `/disciplinas/{disciplina_id}/frequencia.csv` | Professor |
+| POST | `/semestres/{semestre_id}/encerrar` | Professor |
+| GET | `/semestres/{semestre_id}/resumo` | Professor |
 
 As listas de alunos, disciplinas e avisos aceitam `q`, `pagina` e `tamanho`,
 e retornam `{itens, total, pagina, tamanho}`. A busca de alunos considera nome
 ou matrícula. `GET /disciplinas/{disciplina_id}/chamada` exige `data=YYYY-MM-DD`.
 As datas no JSON usam `YYYY-MM-DD` e `matricula` é uma string.
+
+**Fluxo:** semestre → grade → agenda → chamada → notas → encerrar. Crie o
+semestre e as disciplinas, defina a grade para gerar as aulas, consulte a agenda,
+registre a chamada e as notas e encerre o semestre. O encerramento bloqueia
+escritas nas disciplinas do semestre; as consultas e o resumo continuam disponíveis.
 
 ## Produção
 
