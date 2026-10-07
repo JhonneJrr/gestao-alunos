@@ -188,7 +188,7 @@ Link de produção (API): A PREENCHER depois do deploy.
 Link de produção (front): A PREENCHER (ver o README do repositório do front).
 
 Arquitetura: PostgreSQL na **Neon**, API na **Render** (plano gratuito) e o front
-na **Vercel**. As tabelas são criadas sozinhas na subida da API.
+no **Cloudflare Pages**. As tabelas são criadas sozinhas na subida da API.
 
 1. **Neon** (neon.tech): crie um projeto (escolha a região mais perto da Render) e copie a
    *connection string* (`postgresql://usuario:senha@host/banco?sslmode=require`).
@@ -197,8 +197,8 @@ na **Vercel**. As tabelas são criadas sozinhas na subida da API.
    `uvicorn main:app --host 0.0.0.0 --port $PORT`, `SECRET_KEY` gerada pela Render).
    Preencha as duas variáveis marcadas como manuais:
    - `DATABASE_URL`: a connection string da Neon;
-   - `CORS_ORIGINS`: o endereço do front na Vercel (por exemplo
-     `https://seu-projeto.vercel.app`; vários endereços separados por vírgula).
+   - `CORS_ORIGINS`: o endereço do front no Cloudflare Pages (por exemplo
+     `https://seu-projeto.pages.dev`; vários endereços separados por vírgula).
 3. **Dados de demonstração** (uma vez, da sua máquina, apontando para a Neon; o
    seed APAGA todas as tabelas do banco indicado):
    ```powershell
@@ -206,8 +206,8 @@ na **Vercel**. As tabelas são criadas sozinhas na subida da API.
    & $python seed.py --apagar-tudo
    ```
    As datas do seed são relativas ao dia em que ele roda; rode-o perto da apresentação.
-4. **Vercel**: no projeto do front defina `VITE_API_URL` com o endereço público da API
-   da Render (sem barra no final) e faça o deploy; depois volte à Render e confira o
+4. **Cloudflare Pages**: no projeto do front defina `VITE_API_URL` com o endereço público
+   da API da Render (sem barra no final) e faça o deploy; depois volte à Render e confira o
    `CORS_ORIGINS`.
 5. Conferência: `GET <api>/` responde 200; entre no front com `escola@escola.com` e
    senha `escola123` (ou o `SEED_SENHA` usado no seed).
