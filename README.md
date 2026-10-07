@@ -6,9 +6,9 @@ Bearer e os perfis `escola`, `professor` e `aluno`.
 
 ## Como rodar localmente
 
-Use Python 3.13 e PostgreSQL local via Docker. O Docker será instalado depois
-nesta máquina; para iniciar a API e rodar os testes, o PostgreSQL precisa estar
-disponível, com dois bancos separados: `gestao_dev` e `gestao_teste`.
+Use Python 3.13 e PostgreSQL local via Docker. Para iniciar a API e rodar os
+testes, o PostgreSQL precisa estar disponível, com dois bancos separados:
+`gestao_dev` e `gestao_teste`.
 
 O ambiente virtual desta máquina já está preparado fora do repositório, em
 `C:\Users\Administrator\.venvs\gestao-alunos`. Para preparar outro ambiente,
@@ -181,6 +181,44 @@ gerar as aulas e matricule os alunos. A escola ou o professor da disciplina
 consulta a agenda, registra a chamada, cria avaliações e lança notas; a escola
 encerra o semestre. O encerramento bloqueia
 escritas nas disciplinas do semestre; as consultas e o resumo continuam disponíveis.
+
+## Rodando com Docker
+
+Pré-requisito: Docker Desktop instalado e em execução.
+
+No `.env` local já existente, configure `SECRET_KEY` com uma chave longa e
+aleatória e `CORS_ORIGINS` com as origens do front separadas por vírgula,
+incluindo o endereço publicado no Cloudflare Pages. Exemplo:
+
+```dotenv
+SECRET_KEY=substitua-por-uma-chave-longa-e-aleatoria
+CORS_ORIGINS=http://localhost:5173,https://seu-projeto.pages.dev
+```
+
+O Compose usa esse `.env` apenas para interpolar variáveis; a `DATABASE_URL`
+local não é enviada ao contêiner. Na raiz do repositório, suba a API e o banco:
+
+```powershell
+docker compose up -d --build
+```
+
+As tabelas são criadas automaticamente. Para popular a demonstração uma vez,
+rode manualmente o comando abaixo. **Atenção: ele apaga TODOS os dados do banco.**
+
+```powershell
+docker compose exec api python seed.py --apagar-tudo
+```
+
+Confira `http://localhost:8000/` e `http://localhost:8000/docs`. Para acompanhar
+os logs da API:
+
+```powershell
+docker compose logs -f api
+```
+
+Para parar os contêineres, use `docker compose down`; os dados ficam no volume
+`pgdata`. Para remover também o volume e **apagar os dados**, use
+`docker compose down -v`.
 
 ## Produção
 

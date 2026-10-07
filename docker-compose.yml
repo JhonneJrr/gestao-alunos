@@ -1,0 +1,34 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gestao
+      POSTGRES_USER: gestao
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-gestao}"
+    # O banco fica acessível apenas pela rede do Compose.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gestao", "-d", "gestao"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    restart: unless-stopped
+    # A API espera o banco estar pronto.
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    # O .env só interpola estas variáveis; a URL local não entra no contêiner.
+    environment:
+      DATABASE_URL: "postgresql://gestao:${POSTGRES_PASSWORD:-gestao}@db:5432/gestao"
+      SECRET_KEY: "${SECRET_KEY:?defina SECRET_KEY no arquivo .env}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
+
+volumes:
+  pgdata:
