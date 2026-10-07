@@ -136,7 +136,7 @@ def test_professor_criacao_listagem_senha_e_duplicado(cliente):
     assert cliente.post("/auth/login", json={"email": corpo["email"], "senha": senha}).status_code == 200
     assert cliente.post("/professores", json=dados, headers=headers).status_code == 409
     assert cliente.get("/professores", headers=headers).json() == [
-        {"id": corpo["id"], "nome": "Prof. Carlos", "email": "carlos@escola.com", "disciplinas": []}
+        {"id": corpo["id"], "nome": "Prof. Carlos", "email": "carlos@escola.com", "disciplinas": [], "ocupacoes": []}
     ]
     redefinida = cliente.post(f"/professores/{corpo['id']}/redefinir-senha", headers=headers)
     assert redefinida.status_code == 200

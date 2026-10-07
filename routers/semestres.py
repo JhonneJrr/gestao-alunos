@@ -85,7 +85,18 @@ def resumo_semestre(semestre_id: int):
 @router.put("/disciplinas/{disciplina_id}/grade", response_model=GradeSaida, dependencies=professor)
 def salvar_grade(disciplina_id: int, dados: GradeEntrada):
     exigir_semestre_aberto(disciplina_id)
-    aulas_geradas = db.salvar_grade(disciplina_id, [item.model_dump() for item in dados.itens])
+    disciplina = db.buscar_disciplina(disciplina_id)
+    itens = [item.model_dump() for item in dados.itens]
+    if disciplina["professor_id"] is not None:
+        professor_id = disciplina["professor_id"]
+        choque = regras.choque_grade(
+            itens, db.listar_ocupacoes(professor_id),
+            db.grades_do_professor(professor_id, disciplina["semestre_id"], disciplina_id),
+            db.buscar_usuario(professor_id),
+        )
+        if choque is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
+    aulas_geradas = db.salvar_grade(disciplina_id, itens)
     return {"itens": db.listar_grade(disciplina_id), "aulas_geradas": aulas_geradas}
 
 

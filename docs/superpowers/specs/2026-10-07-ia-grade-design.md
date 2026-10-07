@@ -86,7 +86,7 @@ Erros, com `detail` exatamente assim:
 
 ### Chamada ao Gemini
 
-Módulo `gemini.py` com uma função só, `gerar(sistema, mensagens)`, que devolve o dicionário já decodificado. Sem dependência nova: `urllib.request`, POST em `https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent`, cabeçalho `x-goog-api-key`, tempo limite de 30 s. `modelo` vem de `GEMINI_MODEL` (padrão `gemini-3.8-flash`). O corpo usa `system_instruction`, `contents` (papel `usuario` vira `user`, `ia` vira `model`) e `generationConfig` com `temperature: 0.2`, `responseMimeType: "application/json"` e um `responseSchema` com `resposta` (string) e `proposta` (lista de `{ disciplina_id, itens: [{ dia_semana, hora_inicio, hora_fim }] }`). A chave nunca aparece em log nem em mensagem de erro.
+Módulo `gemini.py` com uma função só, `gerar(sistema, mensagens)`, que devolve o dicionário já decodificado. Sem dependência nova: `urllib.request`, POST em `https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent`, cabeçalho `x-goog-api-key`, tempo limite de 20 s por tentativa. `GEMINI_MODEL` é uma lista de modelos separados por vírgula (padrão `gemini-3.8-flash,gemini-3.5-flash`): a chamada tenta o primeiro e, se ele responder 503 (sobrecarga) ou estourar o tempo, tenta o seguinte; 429 e os outros erros não trocam de modelo. `gerar` aceita um parâmetro opcional com a lista de modelos a usar e devolve também o nome do modelo que respondeu, para a segunda chamada da mesma requisição ir direto nele. Medido em 07/10/2026: o `gemini-3.8-flash` respondeu 503 e depois estourou o tempo, e o `gemini-3.5-flash` respondeu 200 com saída estruturada. O texto da resposta é a junção das `parts` que têm `text` em `candidates[0].content.parts` (a resposta pode trazer outras chaves, como `thoughtSignature`). O corpo usa `system_instruction`, `contents` (papel `usuario` vira `user`, `ia` vira `model`) e `generationConfig` com `temperature: 0.2`, `responseMimeType: "application/json"` e um `responseSchema` com `resposta` (string) e `proposta` (lista de `{ disciplina_id, itens: [{ dia_semana, hora_inicio, hora_fim }] }`). A chave nunca aparece em log nem em mensagem de erro.
 
 ### Contexto enviado
 
@@ -113,7 +113,7 @@ O endpoint não grava nada no banco.
 
 ## Configuração
 
-- `GEMINI_API_KEY` (segredo) e `GEMINI_MODEL` (padrão `gemini-3.8-flash`): documentar no README; `docker-compose.yml` repassa as duas (`${GEMINI_API_KEY:-}`, `${GEMINI_MODEL:-gemini-3.8-flash}`); `render.yaml` ganha `GEMINI_API_KEY` com `sync: false` e `GEMINI_MODEL` com o valor padrão; `Dockerfile` copia `gemini.py`.
+- `GEMINI_API_KEY` (segredo) e `GEMINI_MODEL` (padrão `gemini-3.8-flash,gemini-3.5-flash`): documentar no README; `docker-compose.yml` repassa as duas (`${GEMINI_API_KEY:-}`, `${GEMINI_MODEL:-gemini-3.8-flash,gemini-3.5-flash}`); `render.yaml` ganha `GEMINI_API_KEY` com `sync: false` e `GEMINI_MODEL` com o valor padrão; `Dockerfile` copia `gemini.py`.
 
 ## Testes
 

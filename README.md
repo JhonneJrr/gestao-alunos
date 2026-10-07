@@ -182,6 +182,27 @@ consulta a agenda, registra a chamada, cria avaliações e lança notas; a escol
 encerra o semestre. O encerramento bloqueia
 escritas nas disciplinas do semestre; as consultas e o resumo continuam disponíveis.
 
+## Horários ocupados dos professores
+
+`GET /professores/{professor_id}/ocupacoes` lista os horários ocupados por dia
+e hora. A escola pode consultar qualquer professor; o professor consulta apenas
+os próprios horários. Alunos não têm acesso.
+
+`PUT /professores/{professor_id}/ocupacoes`, só para a escola, recebe
+`{"itens": [{"dia_semana": 2, "hora_inicio": "08:00", "hora_fim": "12:00", "motivo": "Outra escola"}]}`
+e substitui a lista inteira (`itens: []` limpa a lista). Os dias vão de 1
+(segunda) a 7 (domingo); o motivo é opcional e tem até 100 caracteres.
+As duas rotas devolvem a lista de itens. Professor inexistente ou usuário que
+não é professor retorna 404; horários invertidos ou sobrepostos na lista
+retornam 422. As listas de professores e o estado do portal incluem `ocupacoes`.
+
+A alteração de ocupações retorna 409 se chocar com uma disciplina do professor
+no semestre ativo. O PUT de grade e a troca de professor pelo PATCH da disciplina
+também retornam 409 quando há choque com ocupação ou com outra disciplina do
+mesmo professor no mesmo semestre, sem gravar alterações. Horários que apenas
+encostam são aceitos, assim como disciplinas de professores diferentes no mesmo
+horário. Disciplinas sem professor não passam por essa conferência.
+
 ## Rodando com Docker
 
 Pré-requisito: Docker em execução (Docker Desktop, ou Docker Engine dentro do

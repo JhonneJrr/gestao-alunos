@@ -72,3 +72,21 @@ def montar_dashboard(alunos, medias_por_aluno, percentuais_por_aluno):
         "alunos_em_risco": [r for r in resumos if r["aprovado"] is False],
         "ranking": sorted(com_media, key=lambda r: r["media_geral"], reverse=True)[:5],
     }
+
+
+def choque_grade(grade, ocupacoes, outras_grades, professor):
+    # Horários chegam em HH:MM; encostar no início ou no fim não é choque.
+    dias = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+    nome = professor["nome"] if professor["nome"] is not None else professor["email"]
+    for horarios, ocupado in ((ocupacoes, True), (outras_grades, False)):
+        for item in grade:
+            for outro in horarios:
+                if (item["dia_semana"] == outro["dia_semana"]
+                        and item["hora_inicio"] < outro["hora_fim"] and outro["hora_inicio"] < item["hora_fim"]):
+                    dia = dias[outro["dia_semana"] - 1]
+                    intervalo = f"{dia}, {outro['hora_inicio']}–{outro['hora_fim']}"
+                    if ocupado:
+                        motivo = f": {outro['motivo']}" if outro["motivo"] else ""
+                        return f"Choca com um horário ocupado de {nome} ({intervalo}{motivo})."
+                    return f"{nome} já dá {outro['disciplina_nome']} neste horário ({intervalo})."
+    return None

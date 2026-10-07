@@ -220,6 +220,17 @@ def criar_tabelas():
     """)
 
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS professor_ocupacoes (
+            id SERIAL PRIMARY KEY,
+            professor_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+            dia_semana SMALLINT NOT NULL CHECK (dia_semana BETWEEN 1 AND 7),
+            hora_inicio TIME NOT NULL,
+            hora_fim TIME NOT NULL CHECK (hora_fim > hora_inicio),
+            motivo VARCHAR(100) NOT NULL DEFAULT ''
+        )
+    """)
+
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS avaliacoes (
             id            SERIAL PRIMARY KEY,
             disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
@@ -409,6 +420,25 @@ def listar_grade(disciplina_id):
         FROM grade WHERE disciplina_id = %s ORDER BY dia_semana, hora_inicio
         """,
         (disciplina_id,),
+    )
+
+
+def grades_do_professor(professor_id, semestre_id, disciplina_id=None):
+    condicao = ""
+    valores = [professor_id, semestre_id]
+    if disciplina_id is not None:
+        condicao = "AND d.id <> %s"
+        valores.append(disciplina_id)
+    return consultar(
+        f"""
+        SELECT d.id AS disciplina_id, d.nome AS disciplina_nome, g.dia_semana,
+               to_char(g.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(g.hora_fim, 'HH24:MI') AS hora_fim
+        FROM grade g JOIN disciplinas d ON d.id = g.disciplina_id
+        WHERE d.professor_id = %s AND d.semestre_id = %s {condicao}
+        ORDER BY d.id, g.dia_semana, g.hora_inicio
+        """,
+        tuple(valores),
     )
 
 
@@ -797,11 +827,61 @@ def emails_dos_alunos(aluno_ids):
 
 def listar_professores():
     professores = consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
+    ocupacoes = ocupacoes_dos_professores([p["id"] for p in professores])
     for professor in professores:
+        professor["ocupacoes"] = ocupacoes[professor["id"]]
         professor["disciplinas"] = consultar(
             "SELECT id, nome FROM disciplinas WHERE professor_id = %s ORDER BY id", (professor["id"],),
         )
     return professores
+
+
+def ocupacoes_dos_professores(professor_ids):
+    professor_ids = list(professor_ids)
+    ocupacoes = {professor_id: [] for professor_id in professor_ids}
+    linhas = consultar(
+        """
+        SELECT professor_id, dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(hora_fim, 'HH24:MI') AS hora_fim, motivo
+        FROM professor_ocupacoes WHERE professor_id = ANY(%s)
+        ORDER BY professor_id, dia_semana, hora_inicio
+        """,
+        (professor_ids,),
+    )
+    for linha in linhas:
+        professor_id = linha.pop("professor_id")
+        ocupacoes[professor_id].append(linha)
+    return ocupacoes
+
+
+def listar_ocupacoes(professor_id):
+    return ocupacoes_dos_professores([professor_id])[professor_id]
+
+
+def salvar_ocupacoes(professor_id, itens):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("DELETE FROM professor_ocupacoes WHERE professor_id = %s", (professor_id,))
+        for item in itens:
+            cursor.execute(
+                """INSERT INTO professor_ocupacoes (professor_id, dia_semana, hora_inicio, hora_fim, motivo)
+                   VALUES (%s, %s, %s, %s, %s)""",
+                (professor_id, item["dia_semana"], item["hora_inicio"], item["hora_fim"], item.get("motivo", "")),
+            )
+        cursor.execute(
+            """
+            SELECT dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
+                   to_char(hora_fim, 'HH24:MI') AS hora_fim, motivo
+            FROM professor_ocupacoes WHERE professor_id = %s ORDER BY dia_semana, hora_inicio
+            """,
+            (professor_id,),
+        )
+        ocupacoes = cursor.fetchall()
+        conexao.commit()
+        return ocupacoes
+    finally:
+        conexao.close()
 
 
 def redefinir_senha_professor(professor_id, senha_hash):

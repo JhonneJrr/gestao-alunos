@@ -119,11 +119,38 @@ class DisciplinaResumo(BaseModel):
     nome: str
 
 
+class OcupacaoItem(BaseModel):
+    dia_semana: int = Field(ge=1, le=7)
+    hora_inicio: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    hora_fim: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    motivo: str = Field(default="", max_length=100)
+
+    @model_validator(mode="after")
+    def validar_horarios(self):
+        if self.hora_fim <= self.hora_inicio:
+            raise ValueError("O fim deve ser depois do início")
+        return self
+
+
+class OcupacoesEntrada(BaseModel):
+    itens: List[OcupacaoItem]
+
+    @model_validator(mode="after")
+    def validar_sobreposicao(self):
+        for indice, item in enumerate(self.itens):
+            for outro in self.itens[indice + 1:]:
+                if (item.dia_semana == outro.dia_semana
+                        and item.hora_inicio < outro.hora_fim and outro.hora_inicio < item.hora_fim):
+                    raise ValueError("Horários ocupados se sobrepõem")
+        return self
+
+
 class ProfessorSaida(BaseModel):
     id: int
     nome: Optional[str]
     email: str
     disciplinas: List[DisciplinaResumo]
+    ocupacoes: List[OcupacaoItem]
 
 
 class ProfessorCriacaoSaida(BaseModel):
@@ -443,6 +470,7 @@ class PortalProfessorSaida(BaseModel):
     id: int
     nome: Optional[str]
     email: str
+    ocupacoes: List[OcupacaoItem]
 
 
 class PortalDisciplinaSaida(DisciplinaSaida):

@@ -77,6 +77,15 @@ CREATE TABLE IF NOT EXISTS usuarios (
 ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
 professor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL;
 
+CREATE TABLE IF NOT EXISTS professor_ocupacoes (
+    id SERIAL PRIMARY KEY,
+    professor_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+    dia_semana SMALLINT NOT NULL CHECK (dia_semana BETWEEN 1 AND 7),
+    hora_inicio TIME NOT NULL,
+    hora_fim TIME NOT NULL CHECK (hora_fim > hora_inicio),
+    motivo VARCHAR(100) NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS avaliacoes (
     id            SERIAL PRIMARY KEY,
     disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,

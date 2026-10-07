@@ -115,7 +115,8 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         professores = db.listar_professores()
         semestres_encerrados = [{**s, "resumo": resumo_semestre(s["id"])} for s in encerrados]
     elif usuario["perfil"] == "professor":
-        professores = [usuario]
+        ocupacoes = db.ocupacoes_dos_professores([usuario["id"]])
+        professores = [{**usuario, "ocupacoes": ocupacoes[usuario["id"]]}]
 
     return {
         "usuario": quem_sou_eu(usuario), "semestre": semestre,

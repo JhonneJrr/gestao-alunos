@@ -5,7 +5,8 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
-from schemas import ProfessorCriacaoSaida, ProfessorEntrada, ProfessorSaida, SenhaProvisoriaSaida
+import regras
+from schemas import OcupacaoItem, OcupacoesEntrada, ProfessorCriacaoSaida, ProfessorEntrada, ProfessorSaida, SenhaProvisoriaSaida
 
 router = APIRouter(tags=["professores"])
 escola = [Depends(auth.exige_escola)]
@@ -28,6 +29,35 @@ def criar_professor(dados: ProfessorEntrada):
 @router.get("/professores", response_model=List[ProfessorSaida], dependencies=escola)
 def listar_professores():
     return db.listar_professores()
+
+
+def buscar_professor(professor_id):
+    professor = db.buscar_usuario(professor_id)
+    if professor is None or professor["perfil"] != "professor":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Professor não encontrado")
+    return professor
+
+
+@router.get("/professores/{professor_id}/ocupacoes", response_model=List[OcupacaoItem])
+def listar_ocupacoes(professor_id: int, usuario=Depends(auth.usuario_atual)):
+    if usuario["perfil"] == "aluno" or (usuario["perfil"] == "professor" and usuario["id"] != professor_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+    buscar_professor(professor_id)
+    return db.listar_ocupacoes(professor_id)
+
+
+@router.put("/professores/{professor_id}/ocupacoes", response_model=List[OcupacaoItem], dependencies=escola)
+def salvar_ocupacoes(professor_id: int, dados: OcupacoesEntrada):
+    professor = buscar_professor(professor_id)
+    itens = [item.model_dump() for item in dados.itens]
+    semestre = db.semestre_ativo()
+    if semestre is not None:
+        choque = regras.choque_grade(
+            itens, [], db.grades_do_professor(professor_id, semestre["id"]), professor,
+        )
+        if choque is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
+    return db.salvar_ocupacoes(professor_id, itens)
 
 
 @router.post("/professores/{professor_id}/redefinir-senha", response_model=SenhaProvisoriaSaida, dependencies=escola)

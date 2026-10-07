@@ -24,6 +24,7 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
+import regras
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
@@ -200,6 +201,15 @@ def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
     exigir_semestre_aberto(disciplina_id)
     if disciplina.professor_id is not None:
         validar_professor(disciplina.professor_id)
+        atual = db.buscar_disciplina(disciplina_id)
+        if disciplina.professor_id != atual["professor_id"]:
+            choque = regras.choque_grade(
+                db.listar_grade(disciplina_id), db.listar_ocupacoes(disciplina.professor_id),
+                db.grades_do_professor(disciplina.professor_id, atual["semestre_id"], disciplina_id),
+                db.buscar_usuario(disciplina.professor_id),
+            )
+            if choque is not None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
     try:
         return db.atualizar_disciplina(disciplina_id, **disciplina.model_dump(exclude_unset=True))
     except UniqueViolation:

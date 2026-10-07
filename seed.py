@@ -42,6 +42,10 @@ def popular():
     db.inserir_usuario("escola@escola.com", senha_hash, "escola", None, nome="Secretaria")
     carlos = db.inserir_usuario("prof@escola.com", senha_hash, "professor", None, nome="Prof. Carlos")
     marta = db.inserir_usuario("marta@escola.com", senha_hash, "professor", None, nome="Profa. Marta")
+    # A limpeza acima inclui professor_ocupacoes, como todas as tabelas públicas.
+    db.salvar_ocupacoes(carlos["id"], [{
+        "dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "12:00", "motivo": "Outra escola",
+    }])
 
     alunos = []
     for nome, idade, matricula, email in ALUNOS:

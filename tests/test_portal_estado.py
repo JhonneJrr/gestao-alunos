@@ -182,7 +182,7 @@ def test_professor_nao_recebe_dados_do_outro_nem_do_aluno_compartilhado(cliente,
     outro_id = outro["disciplina"]["id"]
     assert {d["id"] for d in todos["disciplinas"]} == {disciplina_id, outro_id}
     assert [d["id"] for d in corpo["disciplinas"]] == [disciplina_id]
-    assert corpo["professores"] == [{k: dono["usuario"][k] for k in ("id", "nome", "email")}]
+    assert corpo["professores"] == [{**{k: dono["usuario"][k] for k in ("id", "nome", "email")}, "ocupacoes": []}]
     assert corpo["semestres_encerrados"] == []
     esperado = c["colega"] if professor == "a" else c["exclusivo_b"]
     assert {a["id"] for a in corpo["alunos"]} == {c["aluno"]["id"], esperado["id"]}
@@ -335,7 +335,7 @@ def test_professor_sem_disciplina_tem_listas_vazias_com_200(cliente, escola, pro
     headers = {"Authorization": f"Bearer {auth.criar_token(usuario)}"}
     assert [d["id"] for d in estado(cliente, escola)["disciplinas"]] == [professor_a["disciplina"]["id"]]
     corpo = estado(cliente, headers)
-    assert corpo["professores"] == [{k: usuario[k] for k in ("id", "nome", "email")}]
+    assert corpo["professores"] == [{**{k: usuario[k] for k in ("id", "nome", "email")}, "ocupacoes": []}]
     for chave in ("alunos", "disciplinas", "matriculas", "avaliacoes", "notas", "aulas", "avisos", "metricas", "semestres_encerrados"):
         assert corpo[chave] == []
 
