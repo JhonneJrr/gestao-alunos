@@ -24,7 +24,6 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
-import regras
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
@@ -32,7 +31,7 @@ from routers import professores as rota_professores
 from routers import portal as rota_portal
 from routers import ia as rota_ia
 from routers import turmas_salas as rota_turmas_salas
-from routers.semestres import exigir_semestre_aberto
+from routers.semestres import choque_da_grade, exigir_semestre_aberto
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
 app = FastAPI(title="Gestão de Alunos")
@@ -217,17 +216,15 @@ def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
     validar_turma_e_sala(disciplina.turma_id, disciplina.sala_id)
     if disciplina.professor_id is not None:
         validar_professor(disciplina.professor_id)
-        atual = db.buscar_disciplina(disciplina_id)
-        if disciplina.professor_id != atual["professor_id"]:
-            choque = regras.choque_grade(
-                db.listar_grade(disciplina_id), db.listar_ocupacoes(disciplina.professor_id),
-                db.grades_do_professor(disciplina.professor_id, atual["semestre_id"], disciplina_id),
-                db.buscar_usuario(disciplina.professor_id),
-            )
-            if choque is not None:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
+    campos = disciplina.model_dump(exclude_unset=True)
+    atual = db.buscar_disciplina(disciplina_id)
+    novos = {**atual, **{c: campos[c] for c in ("professor_id", "turma_id", "sala_id") if c in campos}}
+    if any(novos[c] != atual[c] for c in ("professor_id", "turma_id", "sala_id")):
+        choque = choque_da_grade(novos, db.listar_grade(disciplina_id))
+        if choque is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
     try:
-        return db.atualizar_disciplina(disciplina_id, **disciplina.model_dump(exclude_unset=True))
+        return db.atualizar_disciplina(disciplina_id, **campos)
     except UniqueViolation:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
 

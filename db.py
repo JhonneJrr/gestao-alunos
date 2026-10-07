@@ -509,6 +509,24 @@ def grades_do_professor(professor_id, semestre_id, disciplina_id=None):
     )
 
 
+def grades_do_semestre(semestre_id, disciplina_id=None):
+    # Grade das outras disciplinas do semestre; sala_id já é a sala efetiva (a do item ou a da disciplina).
+    return consultar(
+        """
+        SELECT d.id AS disciplina_id, d.nome AS disciplina_nome, d.professor_id, d.turma_id,
+               t.nome AS turma_nome, COALESCE(g.sala_id, d.sala_id) AS sala_id, sa.nome AS sala_nome,
+               g.dia_semana, to_char(g.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(g.hora_fim, 'HH24:MI') AS hora_fim
+        FROM grade g JOIN disciplinas d ON d.id = g.disciplina_id
+        LEFT JOIN turmas t ON t.id = d.turma_id
+        LEFT JOIN salas sa ON sa.id = COALESCE(g.sala_id, d.sala_id)
+        WHERE d.semestre_id = %s AND d.id IS DISTINCT FROM %s
+        ORDER BY d.id, g.dia_semana, g.hora_inicio
+        """,
+        (semestre_id, disciplina_id),
+    )
+
+
 def salvar_grade(disciplina_id, itens):
     conexao = conectar()
     try:

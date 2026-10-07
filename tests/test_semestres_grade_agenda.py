@@ -8,6 +8,13 @@ import db
 import seed
 
 
+def dia_util(data):
+    # A grade só aceita segunda a sexta: avança até o próximo dia útil.
+    while data.isoweekday() > 5:
+        data += timedelta(days=1)
+    return data
+
+
 def test_pool_reutiliza_conexao_fisica_apos_consultas():
     respostas = []
     for valor in (1, 2):
@@ -548,7 +555,7 @@ def test_grade_segunda_e_quarta_gera_datas_e_horarios_do_semestre(cliente, prof,
 
 def test_grade_respeita_inicio_futuro_e_inclui_fim_do_semestre(cliente, prof, semestre):
     hoje = date.today()
-    inicio = hoje + timedelta(days=7)
+    inicio = dia_util(hoje + timedelta(days=7))
     fim = inicio + timedelta(days=7)
     db.executar("UPDATE semestres SET inicio = %s, fim = %s WHERE id = %s", (inicio, fim, semestre["id"]))
     disciplina = db.inserir_disciplina("Python", 40)
@@ -622,7 +629,7 @@ def test_remover_dia_preserva_aulas_passadas_com_presenca_e_extras(cliente, prof
 
 
 def test_grade_ignora_data_com_aula_extra_e_gera_uma_aula_por_dia(cliente, prof, semestre):
-    hoje = date.today()
+    hoje = dia_util(date.today())
     db.executar("UPDATE semestres SET inicio = %s, fim = %s WHERE id = %s", (
         hoje, hoje + timedelta(days=7), semestre["id"],
     ))
@@ -735,7 +742,7 @@ def test_grade_aluno_le_mas_so_professor_escreve(cliente, prof, criar_aluno_loga
     disciplina = db.inserir_disciplina("Python", 40)
     db.matricular(aluno["id"], disciplina["id"])
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    item = {"dia_semana": 7, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
+    item = {"dia_semana": 5, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
     dados = {"itens": [item]}
     resposta = cliente.put(caminho, json=dados, headers=aluno_headers)
     assert resposta.status_code == 403

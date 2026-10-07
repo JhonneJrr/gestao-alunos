@@ -9,8 +9,11 @@ import regras
 import seed
 
 
-def horario(dia=2, inicio="08:00", fim="09:40"):
-    return {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim}
+def horario(dia=2, inicio="08:00", fim="09:40", sala_id=None):
+    item = {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim}
+    if sala_id is not None:
+        item["sala_id"] = sala_id
+    return item
 
 
 def grade(itens):
@@ -179,24 +182,24 @@ def test_portal_ocupacoes_preserva_recorte_por_perfil(cliente, escola, professor
 
 
 @pytest.mark.parametrize("motivo, nome, mensagem", [
-    ("Outra escola", "Professor A", "Choca com um horário ocupado de Professor A (terça, 08:00–09:40: Outra escola)."),
-    ("", "Professor A", "Choca com um horário ocupado de Professor A (terça, 08:00–09:40)."),
-    ("", None, "Choca com um horário ocupado de a@escola.com (terça, 08:00–09:40)."),
+    ("Outra escola", "Professor A", "Choca com um horário ocupado de Professor A (terça, 10:00–11:40: Outra escola)."),
+    ("", "Professor A", "Choca com um horário ocupado de Professor A (terça, 10:00–11:40)."),
+    ("", None, "Choca com um horário ocupado de a@escola.com (terça, 10:00–11:40)."),
 ])
 def test_grade_choque_com_ocupacao_preserva_grade_e_aulas(cliente, escola, professor_a, motivo, nome, mensagem):
     professor_id = professor_a["usuario"]["id"]
     db.executar("UPDATE usuarios SET nome = %s WHERE id = %s", (nome, professor_id))
-    db.salvar_ocupacoes(professor_id, [{**horario(), "motivo": motivo}])
+    db.salvar_ocupacoes(professor_id, [{**horario(inicio="10:00", fim="11:40"), "motivo": motivo}])
     caminho = f"/disciplinas/{professor_a['disciplina']['id']}/grade"
     anterior = horario(5)
     salva = cliente.put(caminho, json={"itens": [anterior]}, headers=escola)
     assert salva.status_code == 200 and salva.json()["itens"] == grade([anterior])
     aulas = db.listar_aulas(professor_a["disciplina"]["id"])
-    resposta = cliente.put(caminho, json={"itens": [horario(inicio="09:00", fim="10:00")]}, headers=escola)
+    resposta = cliente.put(caminho, json={"itens": [horario(inicio="11:00", fim="12:00")]}, headers=escola)
     assert resposta.status_code == 409 and resposta.json() == {"detail": mensagem}
     assert db.listar_grade(professor_a["disciplina"]["id"]) == grade([anterior])
     assert db.listar_aulas(professor_a["disciplina"]["id"]) == aulas
-    for encosta in (horario(inicio="07:00", fim="08:00"), horario(inicio="09:40", fim="10:00")):
+    for encosta in (horario(inicio="09:00", fim="10:00"), horario(inicio="11:40", fim="12:00")):
         resposta = cliente.put(caminho, json={"itens": [encosta]}, headers=escola)
         assert resposta.status_code == 200 and resposta.json()["itens"] == grade([encosta])
 
@@ -325,3 +328,196 @@ def test_seed_limpa_ocupacoes_e_carlos_nao_tem_choque(monkeypatch):
         assert len(grade) == 2
         outras = db.grades_do_professor(carlos["id"], disciplina["semestre_id"], disciplina["id"])
         assert regras.choque_grade(grade, [ocupacao], outras, carlos) is None
+
+
+# ---------------------------------------------------------------------------
+# Choque de turma e de sala, janela da escola e dias uteis (PUT grade e PATCH disciplina)
+# ---------------------------------------------------------------------------
+
+def montar_escola():
+    turmas = {"1": db.inserir_turma("1º A"), "2": db.inserir_turma("2º A")}
+    salas = {"101": db.inserir_sala("Sala 101"), "102": db.inserir_sala("Sala 102")}
+    return turmas, salas
+
+
+def criar(nome, professor, turma=None, sala=None):
+    return db.inserir_disciplina(
+        nome, 40, professor["usuario"]["id"] if professor else None,
+        turma["id"] if turma else None, sala["id"] if sala else None,
+    )
+
+
+def put_grade(cliente, headers, disciplina, itens):
+    return cliente.put(f"/disciplinas/{disciplina['id']}/grade", json={"itens": itens}, headers=headers)
+
+
+def test_grade_choque_de_turma_da_409_e_outra_turma_ou_encostar_passa(cliente, escola, professor_a, professor_b):
+    turmas, _ = montar_escola()
+    existente = criar("Python", professor_a, turmas["1"])
+    db.salvar_grade(existente["id"], [horario()])
+    alvo = criar("Redes", professor_b, turmas["1"])
+    anterior = grade([horario(5)])
+    assert put_grade(cliente, escola, alvo, [horario(5)]).json()["itens"] == anterior
+    aulas = db.listar_aulas(alvo["id"])
+    resposta = put_grade(cliente, escola, alvo, [horario(inicio="09:00", fim="10:00")])
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "1º A já tem Python neste horário (terça, 08:00–09:40)."}
+    assert db.listar_grade(alvo["id"]) == anterior and db.listar_aulas(alvo["id"]) == aulas
+    # ancoras positivas: encostar, outro dia e outra turma no mesmo horario
+    assert put_grade(cliente, escola, alvo, [horario(inicio="09:40", fim="10:00")]).status_code == 200
+    assert put_grade(cliente, escola, alvo, [horario(3)]).status_code == 200
+    outra_turma = criar("Banco de Dados", professor_b, turmas["2"])
+    assert put_grade(cliente, escola, outra_turma, [horario()]).status_code == 200
+
+
+def test_grade_choque_de_sala_usa_sala_efetiva_e_cita_a_turma_da_outra(cliente, escola, professor_a, professor_b):
+    turmas, salas = montar_escola()
+    com_turma = criar("Python", professor_a, turmas["1"], salas["101"])
+    db.salvar_grade(com_turma["id"], [horario()])
+    sem_turma = criar("Redes", professor_b, None, salas["101"])
+    resposta = put_grade(cliente, escola, sem_turma, [horario(inicio="09:00", fim="10:00")])
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Sala 101 já está com Python · 1º A neste horário (terça, 08:00–09:40)."}
+    # a sala do item vale mais que a sala da disciplina
+    livre = put_grade(cliente, escola, sem_turma, [horario(sala_id=salas["102"]["id"])])
+    assert livre.status_code == 200
+    assert livre.json()["itens"] == [{**horario(), "sala_id": salas["102"]["id"]}]
+    # e o inverso: disciplina sem sala, item na sala ocupada
+    sem_sala = criar("Banco de Dados", None, turmas["2"])
+    ocupada = put_grade(cliente, escola, sem_sala, [horario(sala_id=salas["101"]["id"])])
+    assert ocupada.status_code == 409
+    assert ocupada.json() == {"detail": "Sala 101 já está com Python · 1º A neste horário (terça, 08:00–09:40)."}
+    assert put_grade(cliente, escola, sem_sala, [horario()]).status_code == 200
+    # a outra disciplina sem turma aparece como "sem turma"
+    db.salvar_grade(sem_turma["id"], [horario(4, "10:00", "11:40")])
+    quinta = criar("Algoritmos", professor_a, turmas["2"], salas["101"])
+    resposta = put_grade(cliente, escola, quinta, [horario(4, "11:00", "12:00")])
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Sala 101 já está com Redes · sem turma neste horário (quinta, 10:00–11:40)."}
+
+
+def test_grade_choque_prioridade_professor_turma_sala(cliente, escola, professor_a, professor_b):
+    turmas, salas = montar_escola()
+    existente = criar("Python", professor_a, turmas["1"], salas["101"])
+    db.salvar_grade(existente["id"], [horario()])
+    alvo = criar("Redes", professor_a, turmas["1"], salas["101"])
+    mesmo_horario = [horario(inicio="09:00", fim="10:00")]
+    # mesmo professor, turma e sala: vale o professor
+    resposta = put_grade(cliente, escola, alvo, mesmo_horario)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Professor A já dá Python neste horário (terça, 08:00–09:40)."}
+    # outro professor: vale a turma
+    db.atualizar_disciplina(alvo["id"], professor_id=professor_b["usuario"]["id"])
+    resposta = put_grade(cliente, escola, alvo, mesmo_horario)
+    assert resposta.json() == {"detail": "1º A já tem Python neste horário (terça, 08:00–09:40)."}
+    # outra turma: vale a sala
+    db.atualizar_disciplina(alvo["id"], turma_id=turmas["2"]["id"])
+    resposta = put_grade(cliente, escola, alvo, mesmo_horario)
+    assert resposta.json() == {"detail": "Sala 101 já está com Python · 1º A neste horário (terça, 08:00–09:40)."}
+    # outra sala: nada impede
+    db.atualizar_disciplina(alvo["id"], sala_id=salas["102"]["id"])
+    resposta = put_grade(cliente, escola, alvo, mesmo_horario)
+    assert resposta.status_code == 200 and resposta.json()["itens"] == grade(mesmo_horario)
+
+
+def test_grade_choque_de_turma_vale_sem_professor(cliente, escola, professor_a, professor_b):
+    turmas, _ = montar_escola()
+    existente = criar("Python", None, turmas["1"])
+    db.salvar_grade(existente["id"], [horario()])
+    alvo = criar("Redes", None, turmas["1"])
+    resposta = put_grade(cliente, escola, alvo, [horario()])
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "1º A já tem Python neste horário (terça, 08:00–09:40)."}
+    sem_turma = criar("Banco de Dados", None)
+    assert put_grade(cliente, escola, sem_turma, [horario()]).status_code == 200
+
+
+def test_grade_ignora_turma_e_sala_de_outro_semestre(cliente, escola, professor_a, professor_b, semestre):
+    turmas, salas = montar_escola()
+    antiga = criar("Python", professor_b, turmas["1"], salas["101"])
+    db.salvar_grade(antiga["id"], [horario()])
+    resposta = put_grade(cliente, escola, criar("Redes", None, turmas["1"], salas["101"]), [horario()])
+    assert resposta.status_code == 409  # mesmo semestre: choca
+    db.encerrar_semestre(semestre["id"])
+    db.inserir_semestre("Novo", date.today(), date.today() + timedelta(days=30))
+    nova = criar("Redes", None, turmas["1"], salas["101"])
+    assert put_grade(cliente, escola, nova, [horario()]).status_code == 200
+
+
+def test_patch_de_turma_ou_sala_confere_a_grade_atual_e_nao_grava(cliente, escola, professor_a, professor_b):
+    turmas, salas = montar_escola()
+    existente = criar("Python", professor_a, turmas["1"], salas["101"])
+    db.salvar_grade(existente["id"], [horario()])
+    alvo = criar("Redes", professor_b, turmas["2"], salas["102"])
+    db.salvar_grade(alvo["id"], [horario(inicio="09:00", fim="10:00")])
+    caminho = f"/disciplinas/{alvo['id']}"
+    anterior = db.buscar_disciplina(alvo["id"])
+    resposta = cliente.patch(caminho, json={"turma_id": turmas["1"]["id"], "nome": "Redes 2"}, headers=escola)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "1º A já tem Python neste horário (terça, 08:00–09:40)."}
+    assert db.buscar_disciplina(alvo["id"]) == anterior
+    resposta = cliente.patch(caminho, json={"sala_id": salas["101"]["id"]}, headers=escola)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Sala 101 já está com Python · 1º A neste horário (terça, 08:00–09:40)."}
+    assert db.buscar_disciplina(alvo["id"]) == anterior
+    # ancora positiva: sem choque, grava; e mudar so o nome nao reconfere nada
+    ok = cliente.patch(caminho, json={"turma_id": turmas["2"]["id"], "sala_id": salas["102"]["id"]}, headers=escola)
+    assert ok.status_code == 200
+    db.salvar_grade(existente["id"], [horario(inicio="09:30", fim="10:30")])  # agora ha choque na base
+    assert cliente.patch(caminho, json={"nome": "Redes 3"}, headers=escola).status_code == 200
+
+
+@pytest.mark.parametrize("item, mensagem", [
+    (horario(6), "Escolha um dia de segunda a sexta."),
+    (horario(7), "Escolha um dia de segunda a sexta."),
+    (horario(2, "07:50", "09:00"), "Fora da janela da escola (08:00 às 17:10)."),
+    (horario(2, "16:30", "17:20"), "Fora da janela da escola (08:00 às 17:10)."),
+    (horario(6, "07:00", "08:00"), "Fora da janela da escola (08:00 às 17:10)."),
+])
+def test_grade_fora_da_janela_ou_fim_de_semana_da_409_antes_dos_choques(
+    cliente, escola, professor_a, item, mensagem,
+):
+    disciplina = professor_a["disciplina"]
+    # ocupacao que tambem colidiria com o item: a janela e conferida antes
+    ocupacao = {"dia_semana": item["dia_semana"], "hora_inicio": "07:00", "hora_fim": "17:30", "motivo": "x"}
+    db.salvar_ocupacoes(professor_a["usuario"]["id"], [ocupacao])
+    anterior = [horario(1, "08:00", "09:00")]
+    assert put_grade(cliente, escola, disciplina, anterior).status_code == 200
+    aulas = db.listar_aulas(disciplina["id"])
+    resposta = put_grade(cliente, escola, disciplina, [horario(1, "10:00", "11:00"), item])
+    assert resposta.status_code == 409 and resposta.json() == {"detail": mensagem}
+    assert db.listar_grade(disciplina["id"]) == grade(anterior) and db.listar_aulas(disciplina["id"]) == aulas
+
+
+def test_grade_nos_limites_da_janela_passa(cliente, escola, professor_a):
+    disciplina = professor_a["disciplina"]
+    limites = [horario(1, "08:00", "09:40"), horario(5, "15:30", "17:10"), horario(3, "08:00", "17:10")]
+    resposta = put_grade(cliente, escola, disciplina, limites)
+    assert resposta.status_code == 200 and len(resposta.json()["itens"]) == 3
+
+
+def test_regra_pura_choque_de_turma_e_sala_e_ordem_das_mensagens():
+    professor = {"id": 1, "nome": "Carlos", "email": "carlos@escola.com"}
+    candidata = {"id": 10, "turma_id": 5, "sala_id": 7}
+    outra = {**horario(2), "disciplina_nome": "Redes", "professor_id": 1, "turma_id": 5, "turma_nome": "1º A",
+             "sala_id": 7, "sala_nome": "Sala 101"}
+    item = [horario(2, "09:00", "10:00")]
+    assert regras.choque_grade(item, [], [outra], professor, candidata) == (
+        "Carlos já dá Redes neste horário (terça, 08:00–09:40)."
+    )
+    assert regras.choque_grade(item, [], [{**outra, "professor_id": 2}], professor, candidata) == (
+        "1º A já tem Redes neste horário (terça, 08:00–09:40)."
+    )
+    sem_turma = {**outra, "professor_id": 2, "turma_id": None, "turma_nome": None}
+    assert regras.choque_grade(item, [], [sem_turma], professor, candidata) == (
+        "Sala 101 já está com Redes · sem turma neste horário (terça, 08:00–09:40)."
+    )
+    # nulos nunca se igualam: sem professor, turma e sala na candidata nao ha choque
+    assert regras.choque_grade(item, [], [sem_turma], None, {"id": 10, "turma_id": None, "sala_id": None}) is None
+    assert regras.choque_grade(item, [], [{**sem_turma, "sala_id": None}], professor, candidata) is None
+    # sem disciplina (chamada da tela de ocupacoes): so professor
+    assert regras.choque_grade(item, [], [{**horario(2), "disciplina_nome": "Redes"}], professor) == (
+        "Carlos já dá Redes neste horário (terça, 08:00–09:40)."
+    )
+    assert regras.choque_grade([horario(2, "09:40", "10:00")], [], [outra], professor, candidata) is None
+    assert regras.choque_grade([horario(3, "09:00", "10:00")], [], [outra], professor, candidata) is None

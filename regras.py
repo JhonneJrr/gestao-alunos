@@ -74,21 +74,83 @@ def montar_dashboard(alunos, medias_por_aluno, percentuais_por_aluno):
     }
 
 
-def choque_grade(grade, ocupacoes, outras_grades, professor):
+DIAS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+JANELA_INICIO = "08:00"
+JANELA_FIM = "17:10"
+
+
+def se_sobrepoem(a, b):
     # Horários chegam em HH:MM; encostar no início ou no fim não é choque.
-    dias = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
-    nome = professor["nome"] if professor["nome"] is not None else professor["email"]
-    for horarios, ocupado in ((ocupacoes, True), (outras_grades, False)):
+    return a["hora_inicio"] < b["hora_fim"] and b["hora_inicio"] < a["hora_fim"]
+
+
+def fora_do_padrao(dia_semana, hora_inicio, hora_fim):
+    # Horário válido da escola: segunda a sexta, de 08:00 às 17:10.
+    if hora_fim <= hora_inicio:
+        return "O fim precisa ser depois do início."
+    if hora_inicio < JANELA_INICIO or hora_fim > JANELA_FIM:
+        return f"Fora da janela da escola ({JANELA_INICIO} às {JANELA_FIM})."
+    if dia_semana not in range(1, 6):
+        return "Escolha um dia de segunda a sexta."
+    return None
+
+
+def horario_da_grade_invalido(grade):
+    for item in grade:
+        motivo = fora_do_padrao(item["dia_semana"], item["hora_inicio"], item["hora_fim"])
+        if motivo is not None:
+            return motivo
+    return None
+
+
+def _iguais(a, b):
+    return a is not None and a == b
+
+
+def motivo_de_choque(mesmo_professor, mesma_turma, mesma_sala, nome_professor, outra, quando):
+    # O primeiro que valer: professor, depois turma, depois sala. `outra` é a disciplina que já ocupa o horário.
+    if mesmo_professor:
+        return f"{nome_professor} já dá {outra['disciplina_nome']} neste horário ({quando})."
+    if mesma_turma:
+        return f"{outra['turma_nome']} já tem {outra['disciplina_nome']} neste horário ({quando})."
+    if mesma_sala:
+        turma = outra.get("turma_nome") or "sem turma"
+        return f"{outra['sala_nome']} já está com {outra['disciplina_nome']} · {turma} neste horário ({quando})."
+    return None
+
+
+def choque_grade(grade, ocupacoes, outras_grades, professor, disciplina=None):
+    # grade: itens candidatos (dia_semana, hora_inicio, hora_fim e, se houver, sala_id).
+    # outras_grades: itens das outras disciplinas, com disciplina_nome. Se o item não traz professor_id,
+    # vale como sendo do próprio professor (é assim que a tela de ocupações chama).
+    # disciplina: dona da grade (turma_id, sala_id); sem ela só professor e ocupação são conferidos.
+    nome = None
+    if professor is not None:
+        nome = professor["nome"] if professor["nome"] is not None else professor["email"]
         for item in grade:
-            for outro in horarios:
-                if (item["dia_semana"] == outro["dia_semana"]
-                        and item["hora_inicio"] < outro["hora_fim"] and outro["hora_inicio"] < item["hora_fim"]):
-                    dia = dias[outro["dia_semana"] - 1]
-                    intervalo = f"{dia}, {outro['hora_inicio']}–{outro['hora_fim']}"
-                    if ocupado:
-                        motivo = f": {outro['motivo']}" if outro["motivo"] else ""
-                        return f"Choca com um horário ocupado de {nome} ({intervalo}{motivo})."
-                    return f"{nome} já dá {outro['disciplina_nome']} neste horário ({intervalo})."
+            for ocupado in ocupacoes:
+                if item["dia_semana"] == ocupado["dia_semana"] and se_sobrepoem(item, ocupado):
+                    dia = DIAS[ocupado["dia_semana"] - 1]
+                    intervalo = f"{dia}, {ocupado['hora_inicio']}–{ocupado['hora_fim']}"
+                    motivo = f": {ocupado['motivo']}" if ocupado["motivo"] else ""
+                    return f"Choca com um horário ocupado de {nome} ({intervalo}{motivo})."
+    disciplina = disciplina or {}
+    for item in grade:
+        sala_do_item = item.get("sala_id") if item.get("sala_id") is not None else disciplina.get("sala_id")
+        for outro in outras_grades:
+            if item["dia_semana"] != outro["dia_semana"] or not se_sobrepoem(item, outro):
+                continue
+            mesmo_professor = professor is not None and (
+                "professor_id" not in outro or _iguais(professor.get("id"), outro["professor_id"])
+            )
+            motivo = motivo_de_choque(
+                mesmo_professor,
+                _iguais(disciplina.get("turma_id"), outro.get("turma_id")),
+                _iguais(sala_do_item, outro.get("sala_id")),
+                nome, outro, f"{DIAS[outro['dia_semana'] - 1]}, {outro['hora_inicio']}–{outro['hora_fim']}",
+            )
+            if motivo is not None:
+                return motivo
     return None
 
 

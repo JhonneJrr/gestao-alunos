@@ -5,6 +5,13 @@ import pytest
 import db
 
 
+def dia_util(data):
+    # A grade só aceita segunda a sexta: avança até o próximo dia útil.
+    while data.isoweekday() > 5:
+        data += timedelta(days=1)
+    return data
+
+
 def test_encerrar_grava_data_e_segunda_tentativa_da_409(cliente, prof, semestre):
     url = f"/semestres/{semestre['id']}/encerrar"
     assert db.buscar_semestre(semestre["id"])["encerrado_em"] is None
@@ -129,7 +136,7 @@ def _preparar_escrita(operacao, aluno, nome):
         "remarcar_aula": ("PATCH", f"/aulas/{aula['id']}", {"data": (hoje + timedelta(days=1)).isoformat()}, 200),
         "horario_aula": ("PATCH", f"/aulas/{aula['id']}", {"hora_inicio": "08:30"}, 200),
         "grade": ("PUT", f"/disciplinas/{disciplina_id}/grade",
-                  {"itens": [{"dia_semana": hoje.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"}]}, 200),
+                  {"itens": [{"dia_semana": dia_util(hoje).isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"}]}, 200),
         "matricular": ("POST", f"/alunos/{aluno_id}/matricular/{disciplina_id}", None, 201),
         "desmatricular": ("DELETE", f"/alunos/{aluno_id}/matricular/{disciplina_id}", None, 204),
         "criar_avaliacao": ("POST", f"/disciplinas/{disciplina_id}/avaliacoes", {"nome": "P2", "peso": 60}, 201),

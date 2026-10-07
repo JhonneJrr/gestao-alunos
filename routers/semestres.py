@@ -22,6 +22,14 @@ def exigir_semestre_aberto(disciplina_id):
     return semestre
 
 
+def choque_da_grade(disciplina, itens):
+    # Confere a grade candidata da disciplina: ocupações e grade do professor, turma e sala.
+    professor = db.buscar_usuario(disciplina["professor_id"]) if disciplina["professor_id"] is not None else None
+    ocupacoes = db.listar_ocupacoes(professor["id"]) if professor is not None else []
+    outras = db.grades_do_semestre(disciplina["semestre_id"], disciplina["id"])
+    return regras.choque_grade(itens, ocupacoes, outras, professor, disciplina)
+
+
 @router.post(
     "/semestres", response_model=SemestreSaida,
     status_code=status.HTTP_201_CREATED, dependencies=professor,
@@ -90,15 +98,12 @@ def salvar_grade(disciplina_id: int, dados: GradeEntrada):
     for sala_id in {item["sala_id"] for item in itens if item["sala_id"] is not None}:
         if not db.sala_existe(sala_id):
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="sala_id não encontrada")
-    if disciplina["professor_id"] is not None:
-        professor_id = disciplina["professor_id"]
-        choque = regras.choque_grade(
-            itens, db.listar_ocupacoes(professor_id),
-            db.grades_do_professor(professor_id, disciplina["semestre_id"], disciplina_id),
-            db.buscar_usuario(professor_id),
-        )
-        if choque is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
+    invalido = regras.horario_da_grade_invalido(itens)
+    if invalido is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=invalido)
+    choque = choque_da_grade(disciplina, itens)
+    if choque is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
     aulas_geradas = db.salvar_grade(disciplina_id, itens)
     return {"itens": db.listar_grade(disciplina_id), "aulas_geradas": aulas_geradas}
 
