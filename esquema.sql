@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS aulas (
     UNIQUE (disciplina_id, data)
 );
 
+ALTER TABLE aulas ADD COLUMN IF NOT EXISTS remarcada_de DATE NULL;
+
 CREATE TABLE IF NOT EXISTS presencas (
     aula_id  INTEGER REFERENCES aulas(id) ON DELETE CASCADE,
     aluno_id INTEGER REFERENCES alunos(id) ON DELETE CASCADE,

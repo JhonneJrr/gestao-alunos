@@ -84,7 +84,6 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
 
     aulas = db.aulas_das_disciplinas(disciplinas_por_id)
     for aula in aulas:
-        aula["remarcada_de"] = None  # A data original sera ligada na Task B2.
         aula["chamada"] = None
         if aula["chamada_feita"]:
             presencas = db.presencas_do_dia(aula["disciplina_id"], aula["data"])

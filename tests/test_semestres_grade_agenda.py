@@ -16,6 +16,39 @@ def test_criar_tabelas_duas_vezes_preserva_semestre(semestre):
         "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
     )}
     assert {"semestres", "grade"} <= nomes
+    assert db.consultar("""
+        SELECT data_type, is_nullable FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'aulas' AND column_name = 'remarcada_de'
+    """, um=True) == {"data_type": "date", "is_nullable": "YES"}
+
+
+def test_remarcada_de_preserva_primeira_data_e_agenda(cliente, prof):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    criada = cliente.post(
+        f"/disciplinas/{disciplina['id']}/aulas", json={"data": hoje.isoformat()}, headers=prof,
+    )
+    assert criada.status_code == 201
+    aula = criada.json()
+    assert aula["remarcada_de"] is None
+    caminho = f"/aulas/{aula['id']}"
+    igual = cliente.patch(caminho, json={"data": hoje.isoformat()}, headers=prof)
+    assert igual.status_code == 200 and igual.json()["remarcada_de"] is None
+    for dias in (1, 2):
+        nova_data = (hoje + timedelta(days=dias)).isoformat()
+        resposta = cliente.patch(caminho, json={"data": nova_data}, headers=prof)
+        assert resposta.status_code == 200
+        assert resposta.json()["data"] == nova_data
+        assert resposta.json()["remarcada_de"] == hoje.isoformat()
+        assert db.buscar_aula(aula["id"])["remarcada_de"] == hoje
+        agenda = cliente.get("/agenda", params={"data": nova_data}, headers=prof)
+        assert agenda.status_code == 200
+        assert agenda.json()[0]["aula_id"] == aula["id"]
+        assert agenda.json()[0]["remarcada_de"] == hoje.isoformat()
+    cancelada = cliente.patch(caminho, json={"status": "cancelada"}, headers=prof)
+    assert cancelada.status_code == 200
+    assert cancelada.json()["status"] == "cancelada"
+    assert cancelada.json()["remarcada_de"] == hoje.isoformat()
 
 
 def test_semestre_ativo_devolve_criado_e_none_quando_encerrado(semestre):
@@ -84,6 +117,7 @@ def test_migracao_de_esquema_antigo_preserva_dados():
         ALTER TABLE disciplinas ADD CONSTRAINT nome_antigo_unico UNIQUE (nome);
         ALTER TABLE aulas DROP COLUMN hora_inicio, DROP COLUMN hora_fim,
             DROP COLUMN status, DROP COLUMN origem;
+        ALTER TABLE aulas DROP COLUMN IF EXISTS remarcada_de;
         ALTER TABLE usuarios DROP COLUMN senha_provisoria;
         DROP TABLE semestres;
     """)
@@ -114,7 +148,7 @@ def test_migracao_de_esquema_antigo_preserva_dados():
     assert db.buscar_disciplina(outra["id"]) == {**outra, "semestre_id": ativo["id"], "professor_nome": None}
     assert db.buscar_usuario(usuario["id"]) == {**usuario, "senha_provisoria": False}
     assert db.listar_aulas(disciplina["id"]) == [{
-        **aula, "hora_inicio": None, "hora_fim": None, "status": "agendada", "origem": "extra",
+        **aula, "hora_inicio": None, "hora_fim": None, "status": "agendada", "origem": "extra", "remarcada_de": None,
     }]
     assert db.presencas_do_dia(disciplina["id"], hoje) == [{"aluno_id": aluno["id"], "presente": True}]
     assert db.aluno_matriculado(aluno["id"], disciplina["id"])
@@ -633,19 +667,19 @@ def test_agenda_do_dia_ordena_horarios_e_conta_chamada_e_matriculados(cliente, p
     assert resposta.json() == [
         {"aula_id": empate["id"], "disciplina_id": algebra["id"], "disciplina_nome": "Algebra",
          "data": hoje.isoformat(), "hora_inicio": "08:00", "hora_fim": "09:00", "status": "agendada",
-         "origem": "grade", "chamada_feita": False, "presentes": 0, "total": 0},
+         "origem": "grade", "remarcada_de": None, "chamada_feita": False, "presentes": 0, "total": 0},
         {"aula_id": cedo["id"], "disciplina_id": python["id"], "disciplina_nome": "Python",
          "data": hoje.isoformat(), "hora_inicio": "08:00", "hora_fim": "09:00", "status": "agendada",
-         "origem": "extra", "chamada_feita": True, "presentes": 0, "total": 1},
+         "origem": "extra", "remarcada_de": None, "chamada_feita": True, "presentes": 0, "total": 1},
         {"aula_id": tarde["id"], "disciplina_id": redes["id"], "disciplina_nome": "Redes",
          "data": hoje.isoformat(), "hora_inicio": "10:00", "hora_fim": "11:00", "status": "agendada",
-         "origem": "grade", "chamada_feita": True, "presentes": 1, "total": 2},
+         "origem": "grade", "remarcada_de": None, "chamada_feita": True, "presentes": 1, "total": 2},
         {"aula_id": outra["id"], "disciplina_id": outra_sem_hora["id"], "disciplina_nome": "Outra sem horario",
          "data": hoje.isoformat(), "hora_inicio": None, "hora_fim": None, "status": "agendada",
-         "origem": "extra", "chamada_feita": False, "presentes": 0, "total": 0},
+         "origem": "extra", "remarcada_de": None, "chamada_feita": False, "presentes": 0, "total": 0},
         {"aula_id": sem["id"], "disciplina_id": sem_hora["id"], "disciplina_nome": "Sem horario",
          "data": hoje.isoformat(), "hora_inicio": None, "hora_fim": None, "status": "cancelada",
-         "origem": "extra", "chamada_feita": False, "presentes": 0, "total": 0},
+         "origem": "extra", "remarcada_de": None, "chamada_feita": False, "presentes": 0, "total": 0},
     ]
     outro_dia = cliente.get("/agenda", params={"data": amanha.isoformat()}, headers=prof)
     assert outro_dia.status_code == 200
@@ -724,7 +758,7 @@ def test_criar_aula_extra_dentro_do_semestre(cliente, prof, horarios):
     assert aula == {
         "id": aula["id"], "disciplina_id": disciplina["id"], "data": hoje.isoformat(),
         "hora_inicio": horarios.get("hora_inicio"), "hora_fim": horarios.get("hora_fim"),
-        "status": "agendada", "origem": "extra",
+        "status": "agendada", "origem": "extra", "remarcada_de": None,
     }
     gravada = db.listar_aulas(disciplina["id"])
     assert len(gravada) == 1
@@ -812,14 +846,14 @@ def test_patch_aula_cancela_reativa_e_atualiza_horarios_sem_apagar(cliente, prof
     assert resposta.status_code == 200
     assert resposta.json() == {
         "id": aula["id"], "disciplina_id": disciplina["id"], "data": hoje.isoformat(),
-        "hora_inicio": "08:00", "hora_fim": "09:00", "status": "cancelada", "origem": "grade",
+        "hora_inicio": "08:00", "hora_fim": "09:00", "status": "cancelada", "origem": "grade", "remarcada_de": None,
     }
     assert db.listar_aulas(disciplina["id"]) == [{**aula, "status": "cancelada"}]
     resposta = cliente.patch(caminho, json={"status": "agendada", "hora_inicio": "10:00", "hora_fim": "11:00"}, headers=prof)
     assert resposta.status_code == 200
     assert resposta.json() == {
         "id": aula["id"], "disciplina_id": disciplina["id"], "data": hoje.isoformat(),
-        "hora_inicio": "10:00", "hora_fim": "11:00", "status": "agendada", "origem": "grade",
+        "hora_inicio": "10:00", "hora_fim": "11:00", "status": "agendada", "origem": "grade", "remarcada_de": None,
     }
     assert db.listar_aulas(disciplina["id"])[0]["hora_inicio"] == time(10)
     resposta = cliente.patch(caminho, json={"hora_inicio": None, "hora_fim": None}, headers=prof)
@@ -890,9 +924,9 @@ def test_remarcar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof):
     assert resposta.status_code == 200
     assert resposta.json() == {
         "id": aula["id"], "disciplina_id": disciplina["id"], "data": dados["data"],
-        "hora_inicio": "10:00", "hora_fim": None, "status": "agendada", "origem": "extra",
+        "hora_inicio": "10:00", "hora_fim": None, "status": "agendada", "origem": "extra", "remarcada_de": hoje.isoformat(),
     }
-    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": hoje + timedelta(days=1), "hora_inicio": time(10)}]
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": hoje + timedelta(days=1), "hora_inicio": time(10), "remarcada_de": hoje}]
 
 
 def test_remarcar_data_ocupada_da_409_e_livre_da_200(cliente, prof):
@@ -912,7 +946,7 @@ def test_remarcar_data_ocupada_da_409_e_livre_da_200(cliente, prof):
     assert resposta.status_code == 200
     assert resposta.json()["data"] == dados["data"]
     assert resposta.json()["status"] == "cancelada"
-    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": outra["data"], "status": "cancelada"}]
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": outra["data"], "status": "cancelada", "remarcada_de": hoje}]
 
 
 def test_patch_aula_inexistente_da_404_e_existente_da_200(cliente, prof):

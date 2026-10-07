@@ -114,18 +114,36 @@ def buscar_aluno(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     return aluno
 
 
-@app.patch("/alunos/{aluno_id}", response_model=AlunoSaida, dependencies=professor)
+@app.patch("/alunos/{aluno_id}", response_model=AlunoCriacaoSaida, response_model_exclude_unset=True, dependencies=professor)
 def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
     campos = aluno.model_dump(exclude_unset=True)
     if not campos:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Informe ao menos um campo")
+    if "email" in campos and campos["email"] is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Informe um e-mail valido.")
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
 
+    email = campos.pop("email", None)
+    senha = None
+    if email is not None:
+        email = email.lower()
+        usuarios = db.emails_dos_alunos([aluno_id])
+        if usuarios and usuarios[0]["email"] == email:
+            email = None
+        else:
+            senha = auth.gerar_senha_provisoria()
     try:
-        return db.atualizar_aluno(aluno_id, **campos)
-    except UniqueViolation:
+        atualizado = db.atualizar_aluno(
+            aluno_id, email=email, senha_hash=auth.gerar_hash(senha) if senha is not None else None, **campos,
+        )
+    except UniqueViolation as erro:
+        if erro.diag.constraint_name == "usuarios_email_key":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="E-mail já cadastrado")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
+    if senha is not None:
+        atualizado["senha_provisoria_texto"] = senha
+    return atualizado
 
 
 @app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)

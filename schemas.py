@@ -35,6 +35,14 @@ class AlunoAtualizacao(BaseModel):
     idade: Optional[int] = Field(default=None, ge=0, le=120)
     matricula: Optional[str] = Field(default=None, min_length=1, max_length=20)
     media: Optional[float] = Field(default=None, ge=0, le=10)
+    email: Optional[str] = Field(default=None, min_length=3, max_length=120)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def email_vazio_como_nulo(cls, email):
+        if isinstance(email, str) and not email.strip():
+            return None
+        return email
 
     @model_validator(mode="after")
     def validar_campos(self):
@@ -327,6 +335,7 @@ class AulaDetalheSaida(AulaSaida):
     hora_fim: Optional[str]
     status: Literal["agendada", "cancelada"]
     origem: Literal["grade", "extra"]
+    remarcada_de: Optional[date]
 
 
 class AgendaItem(BaseModel):
@@ -338,6 +347,7 @@ class AgendaItem(BaseModel):
     hora_fim: Optional[str]
     status: Literal["agendada", "cancelada"]
     origem: Literal["grade", "extra"]
+    remarcada_de: Optional[date]
     chamada_feita: bool
     presentes: int
     total: int

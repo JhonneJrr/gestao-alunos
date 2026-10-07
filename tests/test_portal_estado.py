@@ -135,6 +135,20 @@ def test_escola_recebe_todos_os_dados_e_metricas(cliente, escola, professor_a, p
     assert corpo["metricas"][0]["aprovado"] is False
 
 
+def test_estado_expoe_remarcada_de_real(cliente, escola, professor_a, cenario):
+    aula_id = cenario["sem_chamada"]["id"]
+    for data in ("2026-10-09", "2026-10-10"):
+        resposta = cliente.patch(f"/aulas/{aula_id}", json={"data": data}, headers=escola)
+        assert resposta.status_code == 200
+        for headers in (escola, professor_a["headers"], cenario["headers"]):
+            corpo = estado(cliente, headers)
+            aula = next(a for a in corpo["aulas"] if a["id"] == aula_id)
+            assert aula["data"] == data
+            assert aula["remarcada_de"] == "2026-10-08"
+            original = next(a for a in corpo["aulas"] if a["id"] == cenario["aula_a"]["id"])
+            assert original["data"] == "2026-10-06" and original["remarcada_de"] is None
+
+
 @pytest.mark.parametrize("professor", ["a", "b"])
 def test_professor_nao_recebe_dados_do_outro_nem_do_aluno_compartilhado(cliente, escola, professor_a, professor_b, cenario, professor):
     c = cenario

@@ -233,6 +233,7 @@ def criar_tabelas():
 
     cursor.execute("""
         ALTER TABLE aulas
+        ADD COLUMN IF NOT EXISTS remarcada_de DATE NULL,
         ADD COLUMN IF NOT EXISTS hora_inicio TIME NULL,
         ADD COLUMN IF NOT EXISTS hora_fim TIME NULL,
         ADD COLUMN IF NOT EXISTS status VARCHAR(10) NOT NULL DEFAULT 'agendada'
@@ -484,20 +485,32 @@ def buscar_aluno(aluno_id, professor_id=None):
     return aluno
 
 
-def atualizar_aluno(aluno_id, **campos):
+def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
     conexao = conectar()
     try:
         cursor = conexao.cursor()
 
-        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-        valores = list(campos.values())
-        valores.append(aluno_id)
-
-        cursor.execute(
-            f"UPDATE alunos SET {colunas} WHERE id = %s RETURNING *",
-            valores,
-        )
+        if campos:
+            colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+            valores = list(campos.values())
+            valores.append(aluno_id)
+            cursor.execute(
+                f"UPDATE alunos SET {colunas} WHERE id = %s RETURNING *",
+                valores,
+            )
+        else:
+            cursor.execute("SELECT * FROM alunos WHERE id = %s", (aluno_id,))
         aluno = cursor.fetchone()
+        if email is not None:
+            cursor.execute(
+                """
+                INSERT INTO usuarios (email, senha_hash, perfil, aluno_id, senha_provisoria)
+                VALUES (%s, %s, 'aluno', %s, TRUE)
+                ON CONFLICT (aluno_id) DO UPDATE
+                SET email = EXCLUDED.email, senha_hash = EXCLUDED.senha_hash, senha_provisoria = TRUE
+                """,
+                (email.lower(), senha_hash, aluno_id),
+            )
         conexao.commit()
         cursor.close()
         return aluno
@@ -901,7 +914,7 @@ def agenda_do_dia(data, professor_id=None):
         """
         SELECT a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.data,
                to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem,
+               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem, a.remarcada_de,
                EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita,
                (SELECT COUNT(*) FROM presencas p WHERE p.aula_id = a.id AND p.presente) AS presentes,
                (SELECT COUNT(*) FROM matriculas m WHERE m.disciplina_id = a.disciplina_id) AS total
@@ -934,7 +947,7 @@ def inserir_aula(disciplina_id, data, hora_inicio=None, hora_fim=None):
         INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
         VALUES (%s, %s, %s, %s, 'extra')
         RETURNING id, disciplina_id, data, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem
+                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem, remarcada_de
         """,
         (disciplina_id, data, hora_inicio, hora_fim),
     )
@@ -952,13 +965,17 @@ def buscar_aula_do_dia(disciplina_id, data):
 
 def atualizar_aula(aula_id, **campos):
     colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+    valores = tuple(campos.values())
+    if "data" in campos:
+        colunas += ", remarcada_de = CASE WHEN data <> %s THEN COALESCE(remarcada_de, data) ELSE remarcada_de END"
+        valores += (campos["data"],)
     return executar_retornando(
         f"""
         UPDATE aulas SET {colunas} WHERE id = %s
         RETURNING id, disciplina_id, data, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem
+                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem, remarcada_de
         """,
-        tuple(campos.values()) + (aula_id,),
+        valores + (aula_id,),
     )
 
 
@@ -995,7 +1012,7 @@ def aulas_das_disciplinas(disciplina_ids):
         """
         SELECT a.id, a.disciplina_id, a.data,
                to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem,
+               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem, a.remarcada_de,
                EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita
         FROM aulas a WHERE a.disciplina_id = ANY(%s)
         ORDER BY a.data, a.hora_inicio NULLS LAST, a.id

@@ -9,6 +9,151 @@ import auth
 import db
 
 
+def test_patch_email_cria_acesso_e_devolve_senha_uma_vez(cliente, prof):
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    url = f"/alunos/{aluno['id']}"
+    sem_email = cliente.patch(url, json={"idade": None}, headers=prof)
+    assert sem_email.status_code == 200
+    assert sem_email.json() == {**aluno, "idade": None}
+    assert db.consultar("SELECT * FROM usuarios WHERE aluno_id = %s", (aluno["id"],), um=True) is None
+    resposta = cliente.patch(url, json={"email": "ANA@Escola.com", "nome": "Ana Silva"}, headers=prof)
+    assert resposta.status_code == 200
+    assert resposta.json()["nome"] == "Ana Silva"
+    senha = resposta.json()["senha_provisoria_texto"]
+    assert len(senha) == 8
+    usuario = db.buscar_usuario_por_email("ana@escola.com")
+    assert usuario["aluno_id"] == aluno["id"] and usuario["perfil"] == "aluno"
+    assert usuario["senha_provisoria"] is True
+    assert auth.senha_confere(senha, usuario["senha_hash"])
+    login = cliente.post("/auth/login", json={"email": "ana@escola.com", "senha": senha})
+    assert login.status_code == 200 and login.json()["aluno_id"] == aluno["id"]
+    for resposta in (cliente.get(url, headers=prof), cliente.patch(url, json={"idade": 21}, headers=prof)):
+        assert resposta.status_code == 200 and resposta.json()["nome"] == "Ana Silva"
+        assert "senha_provisoria_texto" not in resposta.json()
+        assert senha not in resposta.text and "senha_hash" not in resposta.text
+
+
+def test_patch_email_troca_login_e_senha(cliente, prof, conta):
+    aluno, email, _ = conta
+    usuario = db.buscar_usuario_por_email(email)
+    db.trocar_senha(usuario["id"], auth.gerar_hash("definitiva123"))
+    assert cliente.post("/auth/login", json={"email": email, "senha": "definitiva123"}).status_code == 200
+    url = f"/alunos/{aluno['id']}"
+    resposta = cliente.patch(url, json={"email": "NOVA@Escola.com", "idade": 22}, headers=prof)
+    assert resposta.status_code == 200 and resposta.json()["idade"] == 22
+    senha = resposta.json()["senha_provisoria_texto"]
+    assert len(senha) == 8
+    novo = db.buscar_usuario_por_email("nova@escola.com")
+    assert novo["id"] == usuario["id"] and novo["aluno_id"] == aluno["id"]
+    assert novo["senha_provisoria"] is True and auth.senha_confere(senha, novo["senha_hash"])
+    assert db.buscar_usuario_por_email(email) is None
+    assert cliente.post("/auth/login", json={"email": email, "senha": "definitiva123"}).status_code == 401
+    assert cliente.post("/auth/login", json={"email": "nova@escola.com", "senha": "definitiva123"}).status_code == 401
+    login = cliente.post("/auth/login", json={"email": "nova@escola.com", "senha": senha})
+    assert login.status_code == 200 and login.json()["aluno_id"] == aluno["id"]
+    repetida = cliente.patch(url, json={"email": "nova@escola.com"}, headers=prof)
+    assert repetida.status_code == 200 and repetida.json()["idade"] == 22
+    assert "senha_provisoria_texto" not in repetida.json()
+    assert db.buscar_usuario_por_email("nova@escola.com") == novo
+
+
+@pytest.mark.parametrize("com_acesso", [False, True])
+def test_patch_email_duplicado_desfaz_todos_os_campos(cliente, prof, com_acesso):
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    usuario = None
+    if com_acesso:
+        usuario = db.inserir_usuario("ana@escola.com", auth.gerar_hash("senha123"), "aluno", aluno["id"])
+    ocupado = db.buscar_usuario_por_email("prof@escola.com")
+    url = f"/alunos/{aluno['id']}"
+    dados = {"email": "PROF@Escola.com", "nome": "Mudou", "idade": 22, "matricula": "2", "media": 8}
+    resposta = cliente.patch(url, json=dados, headers=prof)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "E-mail já cadastrado"}
+    assert db.buscar_aluno(aluno["id"]) == aluno
+    assert db.buscar_usuario_por_email("prof@escola.com") == ocupado
+    assert db.consultar("SELECT * FROM usuarios WHERE aluno_id = %s", (aluno["id"],), um=True) == usuario
+    dados["email"] = "livre@escola.com"
+    resposta = cliente.patch(url, json=dados, headers=prof)
+    assert resposta.status_code == 200 and resposta.json()["nome"] == "Mudou"
+    senha = resposta.json()["senha_provisoria_texto"]
+    login = cliente.post("/auth/login", json={"email": dados["email"], "senha": senha})
+    assert login.status_code == 200 and login.json()["aluno_id"] == aluno["id"]
+
+
+@pytest.mark.parametrize("dados", [{"nome": "Ana Silva"}, {"email": "ANA@Escola.com", "nome": "Ana Silva"}])
+def test_patch_email_omitido_ou_igual_preserva_usuario(cliente, prof, conta, dados):
+    aluno, email, _ = conta
+    usuario = db.buscar_usuario_por_email(email)
+    db.trocar_senha(usuario["id"], auth.gerar_hash("definitiva123"))
+    usuario = db.buscar_usuario_por_email(email)
+    resposta = cliente.patch(f"/alunos/{aluno['id']}", json=dados, headers=prof)
+    assert resposta.status_code == 200 and resposta.json()["id"] == aluno["id"]
+    assert resposta.json()["nome"] == "Ana Silva"
+    assert "senha_provisoria_texto" not in resposta.json()
+    assert db.buscar_usuario_por_email(email) == usuario
+    login = cliente.post("/auth/login", json={"email": email, "senha": "definitiva123"})
+    assert login.status_code == 200 and login.json()["aluno_id"] == aluno["id"]
+
+
+@pytest.mark.parametrize("email", ["", None, "   "])
+def test_patch_email_vazio_ou_nulo_rejeita_e_preserva_conta(cliente, prof, conta, email):
+    aluno, atual, _ = conta
+    usuario = db.buscar_usuario_por_email(atual)
+    url = f"/alunos/{aluno['id']}"
+    resposta = cliente.patch(url, json={"email": email, "nome": "Mudou"}, headers=prof)
+    assert resposta.status_code == 422
+    assert resposta.json() == {"detail": "Informe um e-mail valido."}
+    assert db.buscar_aluno(aluno["id"])["nome"] == "Ana"
+    assert db.buscar_usuario_por_email(atual) == usuario
+    valida = cliente.patch(url, json={"email": "valido@escola.com"}, headers=prof)
+    assert valida.status_code == 200 and valida.json()["nome"] == "Ana"
+    login = cliente.post("/auth/login", json={"email": "valido@escola.com", "senha": valida.json()["senha_provisoria_texto"]})
+    assert login.status_code == 200 and login.json()["aluno_id"] == aluno["id"]
+
+
+@pytest.mark.parametrize("email", ["ab", "a" * 121])
+def test_patch_email_respeita_limites(cliente, prof, email):
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    url = f"/alunos/{aluno['id']}"
+    assert cliente.patch(url, json={"email": email}, headers=prof).status_code == 422
+    assert db.buscar_aluno(aluno["id"]) == aluno
+    valida = cliente.patch(url, json={"email": "ana@escola.com"}, headers=prof)
+    assert valida.status_code == 200 and valida.json()["senha_provisoria_texto"]
+    assert db.buscar_usuario_por_email("ana@escola.com")["aluno_id"] == aluno["id"]
+
+
+def test_patch_email_so_escola_e_corpo_vazio_rejeitado(cliente, prof, professor_a, conta):
+    aluno, email, headers_aluno = conta
+    usuario = db.buscar_usuario_por_email(email)
+    url = f"/alunos/{aluno['id']}"
+    dados = {"email": "nova@escola.com"}
+    assert cliente.patch(url, json=dados).status_code == 401
+    for headers in (professor_a["headers"], headers_aluno):
+        assert cliente.patch(url, json=dados, headers=headers).status_code == 403
+    vazia = cliente.patch(url, json={}, headers=prof)
+    assert vazia.status_code == 422 and vazia.json() == {"detail": "Informe ao menos um campo"}
+    assert db.buscar_usuario_por_email(email) == usuario
+    resposta = cliente.patch(url, json=dados, headers=prof)
+    assert resposta.status_code == 200 and resposta.json()["senha_provisoria_texto"]
+    assert db.buscar_usuario_por_email("nova@escola.com")["aluno_id"] == aluno["id"]
+
+
+def test_patch_matricula_duplicada_desfaz_troca_de_email(cliente, prof, conta):
+    aluno, email, _ = conta
+    usuario = db.buscar_usuario_por_email(email)
+    outro = db.inserir_aluno("Bia", 21, "2", 0)
+    url = f"/alunos/{aluno['id']}"
+    resposta = cliente.patch(url, json={"email": "nova@escola.com", "matricula": "2"}, headers=prof)
+    assert resposta.status_code == 409 and resposta.json() == {"detail": "Matrícula já cadastrada"}
+    assert db.buscar_usuario_por_email("nova@escola.com") is None
+    assert db.buscar_usuario_por_email(email) == usuario
+    assert db.buscar_aluno(outro["id"])["matricula"] == "2"
+    assert db.buscar_aluno(aluno["id"])["matricula"] == "1"
+    resposta = cliente.patch(url, json={"email": "nova@escola.com", "matricula": "3"}, headers=prof)
+    assert resposta.status_code == 200 and resposta.json()["matricula"] == "3"
+    assert db.buscar_usuario_por_email("nova@escola.com")["aluno_id"] == aluno["id"]
+
+
 def test_criar_aluno_com_email_login_provisorio(cliente, prof):
     dados = {"nome": "Ana", "idade": 20, "matricula": "1", "email": "ANA@Escola.com"}
     resposta = cliente.post("/alunos", json=dados, headers=prof)
