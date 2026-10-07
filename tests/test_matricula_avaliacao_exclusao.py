@@ -46,12 +46,12 @@ def test_choque_so_no_mesmo_dia_e_semestre(cliente, escola, professor_a, profess
     assert matricular(cliente, escola, aluno["id"], da).status_code == 201
     assert matricular(cliente, escola, aluno["id"], db_id).status_code == 201
     outra = db.inserir_disciplina("Outra", 40)
-    grade(cliente, escola, outra)
+    grade(cliente, escola, outra["id"])
     assert matricular(cliente, escola, aluno["id"], outra["id"]).status_code == 409
     db.encerrar_semestre(semestre["id"])
     db.inserir_semestre("Novo", date.today(), date.today() + timedelta(days=365))
     nova = db.inserir_disciplina("Nova", 40)
-    grade(cliente, escola, nova)
+    grade(cliente, escola, nova["id"])
     assert matricular(cliente, escola, aluno["id"], nova["id"]).status_code == 201
 
 
