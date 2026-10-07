@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Ramo `fase6-fluxo`. Não commitar, não fazer push, não tocar em banco de produção.
-- Testes só com `~/.venvs/gestao-alunos/Scripts/python.exe -m pytest` (Postgres de teste já no `.env`; se `pg_isready -h localhost -p 55432` falhar, pare e diga). Suíte atual: 307 testes; todos continuam verdes. Rode **só os testes tocados** durante o trabalho e a suíte inteira UMA vez no fim da tarefa.
+- Testes só com `~/.venvs/gestao-alunos/Scripts/python.exe -m pytest` (Postgres de teste já no `.env`; o orquestrador ja confirmou que ele esta no ar; NAO rode pg_isready (nao existe no seu PATH); se um teste falhar por conexao recusada, pare e diga). Suíte atual: 307 testes; todos continuam verdes. Rode **só os testes tocados** durante o trabalho e a suíte inteira UMA vez, no FIM da tarefa (leva uns 12 minutos; não a rode antes de ter o código escrito).
 - Não alterar `regras.py`. Migração idempotente em `db.criar_tabelas()` (padrão atual) e espelhada em `esquema.sql`.
 - Código simples, nível iniciante, sem acento em identificadores, mensagens de erro em português.
 - Todo teste de escopo tem âncora positiva (o dono dos dados VÊ) e negativa (o outro NÃO vê). Dois professores A e B com disciplinas distintas e um aluno matriculado nas duas (o caso que vazou na revisão anterior).
