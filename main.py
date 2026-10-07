@@ -24,6 +24,7 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
+import regras
 from routers import auth as rota_auth, avaliacoes as rota_avaliacoes, frequencia as rota_frequencia, avisos as rota_avisos, dashboard as rota_dashboard
 from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
@@ -162,10 +163,12 @@ def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
 
 @app.delete("/alunos/{aluno_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_aluno(aluno_id: int):
-    for disciplina in db.disciplinas_do_aluno(aluno_id):
-        semestre = db.buscar_semestre(disciplina["semestre_id"])
-        if semestre["encerrado_em"] is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aluno tem historico em semestre encerrado")
+    historico = db.historico_do_aluno(aluno_id)
+    if historico["tem_historico"]:
+        mensagem = "O aluno tem notas ou presenças lançadas e não pode ser excluído."
+        if historico["encerrado"]:
+            mensagem = "Aluno tem historico em semestre encerrado"
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=mensagem)
     excluido = db.excluir_aluno(aluno_id)
     if not excluido:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
@@ -246,6 +249,9 @@ def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
 
 @app.delete("/disciplinas/{disciplina_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def excluir_disciplina(disciplina_id: int):
+    if db.disciplina_tem_historico(disciplina_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="A disciplina tem notas ou chamadas lançadas e não pode ser excluída.")
     exigir_semestre_aberto(disciplina_id)
     excluido = db.excluir_disciplina(disciplina_id)
     if not excluido:
@@ -256,9 +262,18 @@ def excluir_disciplina(disciplina_id: int):
 
 @app.post("/alunos/{aluno_id}/matricular/{disciplina_id}", status_code=status.HTTP_201_CREATED, dependencies=professor)
 def matricular(aluno_id: int, disciplina_id: int):
-    if db.buscar_aluno(aluno_id) is None:
+    aluno = db.buscar_aluno(aluno_id)
+    if aluno is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
-    exigir_semestre_aberto(disciplina_id)
+    semestre = exigir_semestre_aberto(disciplina_id)
+    if db.aluno_matriculado(aluno_id, disciplina_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="O aluno já está matriculado nessa disciplina.")
+    choque = regras.choque_do_aluno(
+        db.listar_grade(disciplina_id), db.grades_do_aluno(aluno_id, semestre["id"], disciplina_id), aluno["nome"],
+    )
+    if choque is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
 
     db.matricular(aluno_id, disciplina_id)
     return {"mensagem": "Matrícula realizada"}

@@ -14,7 +14,7 @@ def situacao_do_aluno(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
     professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
     medias = [m["media"] for m in regras.montar_boletim(db.linhas_boletim(aluno_id, professor_id=professor_id))]
-    percentuais = [regras.percentual(l["presentes"], l["aulas"]) for l in db.linhas_frequencia_aluno(aluno_id, professor_id=professor_id)]
+    percentuais = [(l["presentes"], l["aulas"]) for l in db.linhas_frequencia_aluno(aluno_id, professor_id=professor_id)]
     return regras.resumo(medias, percentuais)
 
 

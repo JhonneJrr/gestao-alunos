@@ -52,8 +52,9 @@ def montar_boletim(linhas):
 
 
 def resumo(medias, percentuais):
+    # percentuais agora traz pares (presentes, aulas) por disciplina, sem perder o denominador.
     media_geral = media_simples(medias)
-    frequencia_geral = media_simples(percentuais)
+    frequencia_geral = percentual(sum(p for p, _ in percentuais), sum(a for _, a in percentuais))
     return {
         "media_geral": media_geral,
         "frequencia_geral": frequencia_geral,
@@ -85,6 +86,16 @@ JANELA_FIM = "17:10"
 def se_sobrepoem(a, b):
     # Horários chegam em HH:MM; encostar no início ou no fim não é choque.
     return a["hora_inicio"] < b["hora_fim"] and b["hora_inicio"] < a["hora_fim"]
+
+
+def choque_do_aluno(grade, outras_grades, nome):
+    for item in grade:
+        for outra in outras_grades:
+            if item["dia_semana"] == outra["dia_semana"] and se_sobrepoem(item, outra):
+                dia = DIAS[outra["dia_semana"] - 1]
+                return (f"{nome} já está em {outra['disciplina_nome']} neste horário "
+                        f"({dia}, {outra['hora_inicio']}–{outra['hora_fim']}).")
+    return None
 
 
 def fora_do_padrao(dia_semana, hora_inicio, hora_fim):

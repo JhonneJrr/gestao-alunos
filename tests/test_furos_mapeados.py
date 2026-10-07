@@ -210,7 +210,6 @@ def test_furo_m1_duas_faixas_no_mesmo_dia_sao_recusadas(cliente, cenario):
 
 # ------------------------------------------------------------------ 3.x: matriculas
 
-@pytest.mark.xfail(strict=True, reason="furo 3.1 do mapa: nao existe choque de horario do aluno entre disciplinas")
 def test_furo_3_1_matricula_em_horario_sobreposto_do_aluno_da_409(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]
@@ -225,7 +224,6 @@ def test_furo_3_1_matricula_em_horario_sobreposto_do_aluno_da_409(cliente, cenar
     assert segunda.status_code == 409
 
 
-@pytest.mark.xfail(strict=True, reason="furo 3.5 do mapa: matricular de novo devolve 201 'Matricula realizada'")
 def test_furo_3_5_matricular_de_novo_nao_devolve_matricula_realizada(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]
@@ -353,7 +351,6 @@ def test_furo_m2_pedido_em_data_passada_e_recusado(cliente, cenario):
 
 # ------------------------------------------------------------------ 7.x: avaliacoes e alunos
 
-@pytest.mark.xfail(strict=True, reason="furo 7.9 do mapa: nao existe PATCH /avaliacoes/{id} para corrigir nome e peso")
 def test_furo_7_9_corrigir_nome_e_peso_da_avaliacao_preserva_as_notas(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]
@@ -389,7 +386,6 @@ def test_furo_7_10_media_manual_do_aluno_nao_e_gravada(cliente, cenario):
 
 # ------------------------------------------------------------------ 9.x: exclusao que apaga historico
 
-@pytest.mark.xfail(strict=True, reason="furo 9.1 do mapa: excluir disciplina com aluno e nota apaga tudo em cascata (204)")
 def test_furo_9_1_excluir_disciplina_com_nota_lancada_nao_apaga_tudo(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]
@@ -402,7 +398,6 @@ def test_furo_9_1_excluir_disciplina_com_nota_lancada_nao_apaga_tudo(cliente, ce
     assert resposta.status_code == 409
 
 
-@pytest.mark.xfail(strict=True, reason="furo 9.2 do mapa: excluir aluno com nota no semestre aberto apaga notas e presencas (204)")
 def test_furo_9_2_excluir_aluno_com_nota_lancada_nao_apaga_tudo(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]

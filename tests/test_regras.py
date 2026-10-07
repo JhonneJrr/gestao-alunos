@@ -40,9 +40,21 @@ def test_montar_boletim_parcial_e_disciplina_sem_avaliacao():
 
 def test_resumo_e_dashboard():
     assert regras.resumo([], []) == {"media_geral": None, "frequencia_geral": None, "aprovado": None}
-    assert regras.resumo([8, 6], [100, None, 50]) == {"media_geral": 7, "frequencia_geral": 75, "aprovado": True}
+    assert regras.resumo([8, 6], [(2, 2), (0, 0), (1, 2)]) == {"media_geral": 7, "frequencia_geral": 75, "aprovado": True}
     alunos = [{"id": 1, "nome": "Ana"}, {"id": 2, "nome": "Bia"}, {"id": 3, "nome": "Cai"}]
-    d = regras.montar_dashboard(alunos, {1: [9], 2: [4]}, {1: [100], 2: [100]})
+    d = regras.montar_dashboard(alunos, {1: [9], 2: [4]}, {1: [(1, 1)], 2: [(1, 1)]})
     assert d["total_alunos"] == 3 and d["media_turma"] == 6.5 and d["frequencia_media"] == 100
     assert [r["nome"] for r in d["ranking"]] == ["Ana", "Bia"]
     assert [r["nome"] for r in d["alunos_em_risco"]] == ["Bia"]
+
+
+def test_frequencia_geral_soma_presentes_e_aulas_de_disciplinas_desiguais():
+    assert regras.resumo([6], [(0, 10), (90, 90), (0, 0)]) == {
+        "media_geral": 6, "frequencia_geral": 90, "aprovado": True,
+    }
+    assert regras.resumo([6], [(0, 10), (70, 90)])["aprovado"] is False
+    assert regras.resumo([6], [(0, 0)])["frequencia_geral"] is None
+    painel = regras.montar_dashboard([{"id": 1, "nome": "Ana"}], {1: [6]}, {1: [(0, 10), (90, 90)]})
+    assert painel["frequencia_media"] == 90
+    assert painel["ranking"][0]["frequencia_geral"] == 90
+    assert painel["alunos_em_risco"] == []

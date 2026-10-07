@@ -493,6 +493,21 @@ class AvaliacaoEntrada(BaseModel):
     peso: int = Field(gt=0, le=100)
 
 
+class AvaliacaoAtualizacao(BaseModel):
+    nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    peso: Optional[int] = Field(default=None, gt=0, le=100)
+
+    @model_validator(mode="after")
+    def validar_campos(self):
+        campos = self.model_dump(exclude_unset=True)
+        if not campos:
+            raise ValueError("Informe ao menos um campo")
+        for campo in ("nome", "peso"):
+            if campo in campos and campos[campo] is None:
+                raise ValueError(f"{campo} não pode ser nulo")
+        return self
+
+
 class AvaliacaoSaida(BaseModel):
     id: int
     disciplina_id: int

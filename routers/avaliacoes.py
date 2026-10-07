@@ -9,7 +9,7 @@ import db
 import regras
 from routers.semestres import exigir_semestre_aberto
 from schemas import (
-    AvaliacaoEntrada, AvaliacaoPendente, AvaliacaoSaida, BoletimDaMateria, NotaEntrada,
+    AvaliacaoAtualizacao, AvaliacaoEntrada, AvaliacaoPendente, AvaliacaoSaida, BoletimDaMateria, NotaEntrada,
 )
 
 router = APIRouter(tags=["notas"])
@@ -48,6 +48,23 @@ def listar_avaliacoes(disciplina_id: int, usuario=Depends(auth.exige_equipe)):
         raise _nao_encontrado("Disciplina não encontrada")
     auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     return db.listar_avaliacoes(disciplina_id)
+
+
+@router.patch("/avaliacoes/{avaliacao_id}", response_model=AvaliacaoSaida, dependencies=professor)
+def atualizar_avaliacao(avaliacao_id: int, dados: AvaliacaoAtualizacao, usuario=Depends(auth.exige_equipe)):
+    avaliacao = db.buscar_avaliacao(avaliacao_id)
+    if avaliacao is None:
+        raise _nao_encontrado("Avaliação não encontrada")
+    auth.exigir_professor_da_disciplina(avaliacao["disciplina_id"], usuario)
+    exigir_semestre_aberto(avaliacao["disciplina_id"])
+    resultado = db.atualizar_avaliacao_se_couber(avaliacao_id, avaliacao["disciplina_id"], **dados.model_dump(exclude_unset=True))
+    if resultado is None:
+        raise _nao_encontrado("Avaliação não encontrada")
+    if "soma" in resultado:
+        soma = resultado["soma"]
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"A soma dos pesos não pode passar de 100 (já soma {soma})")
+    return resultado["avaliacao"]
 
 
 @router.delete("/avaliacoes/{avaliacao_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)

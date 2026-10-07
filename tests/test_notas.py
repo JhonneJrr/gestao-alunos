@@ -151,7 +151,10 @@ def test_excluir_disciplina_recalcula_a_media(cliente, prof):
     cliente.put(f"/avaliacoes/{p1['id']}/notas/{aluno['id']}", json={"valor": 6}, headers=prof)
     cliente.put(f"/avaliacoes/{j1['id']}/notas/{aluno['id']}", json={"valor": 10}, headers=prof)
     assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 8
+    # A exclusão exige disciplina sem histórico: apagar a nota antes mantém o caso permitido.
+    assert cliente.delete(f"/avaliacoes/{j1['id']}/notas/{aluno['id']}", headers=prof).status_code == 204
     assert cliente.delete(f"/disciplinas/{java['id']}", headers=prof).status_code == 204
     assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 6
+    assert cliente.delete(f"/avaliacoes/{p1['id']}/notas/{aluno['id']}", headers=prof).status_code == 204
     assert cliente.delete(f"/disciplinas/{d['id']}", headers=prof).status_code == 204
     assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 0

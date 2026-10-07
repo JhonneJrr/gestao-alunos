@@ -70,7 +70,7 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
             l for l in db.linhas_boletim(aluno["id"], professor_id=professor_id) if l["d_id"] in disciplinas_por_id
         ])
         frequencias = {
-            l["d_id"]: regras.percentual(l["presentes"], l["aulas"])
+            l["d_id"]: (l["presentes"], l["aulas"])
             for l in db.linhas_frequencia_aluno(aluno["id"], professor_id=professor_id)
             if l["d_id"] in disciplinas_por_id
         }
@@ -89,7 +89,7 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
                     })
             metricas_disciplinas.append({
                 "disciplina_id": disciplina_id, "media": materia["media"],
-                "parcial": materia["parcial"], "frequencia": frequencias[disciplina_id],
+                "parcial": materia["parcial"], "frequencia": regras.percentual(*frequencias[disciplina_id]),
             })
         metricas.append({
             "aluno_id": aluno["id"], "disciplinas": metricas_disciplinas,

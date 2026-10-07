@@ -201,8 +201,11 @@ def test_r5_excecao_individual_independe_da_turma_e_e_idempotente(cliente, escol
     d = db.inserir_disciplina("Redes", 40, turma_id=b["id"])
     url = f"/alunos/{aluno['id']}/matricular/{d['id']}"
     assert not db.aluno_matriculado(aluno["id"], d["id"])
-    for _ in range(2):
+    for tentativa in range(2):
         assert cliente.post(url, headers=escola).status_code == 201
+        if tentativa == 0:
+            # A segunda criação só é permitida após remover a matrícula anterior.
+            assert cliente.delete(url, headers=escola).status_code == 204
     assert [al["id"] for al in db.alunos_da_disciplina(d["id"])] == [aluno["id"]]
     assert db.buscar_aluno(aluno["id"])["turma_id"] == a["id"]
     assert cliente.delete(url, headers=escola).status_code == 204

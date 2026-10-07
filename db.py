@@ -531,6 +531,21 @@ def grades_do_semestre(semestre_id, disciplina_id=None):
     )
 
 
+def grades_do_aluno(aluno_id, semestre_id, disciplina_id):
+    return consultar(
+        """
+        SELECT d.nome AS disciplina_nome, g.dia_semana,
+               to_char(g.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(g.hora_fim, 'HH24:MI') AS hora_fim
+        FROM matriculas m JOIN disciplinas d ON d.id = m.disciplina_id
+        JOIN grade g ON g.disciplina_id = d.id
+        WHERE m.aluno_id = %s AND d.semestre_id = %s AND d.id <> %s
+        ORDER BY d.id, g.dia_semana, g.hora_inicio
+        """,
+        (aluno_id, semestre_id, disciplina_id),
+    )
+
+
 def salvar_grade(disciplina_id, itens):
     conexao = conectar()
     try:
@@ -748,6 +763,26 @@ def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
         conexao.close()
 
 
+def historico_do_aluno(aluno_id):
+    return consultar(
+        """
+        WITH historico AS (
+            SELECT d.semestre_id FROM notas n
+            JOIN avaliacoes a ON a.id = n.avaliacao_id
+            JOIN disciplinas d ON d.id = a.disciplina_id WHERE n.aluno_id = %s
+            UNION
+            SELECT d.semestre_id FROM presencas p
+            JOIN aulas a ON a.id = p.aula_id
+            JOIN disciplinas d ON d.id = a.disciplina_id WHERE p.aluno_id = %s
+        )
+        SELECT EXISTS (SELECT 1 FROM historico) AS tem_historico,
+               EXISTS (SELECT 1 FROM historico h JOIN semestres s ON s.id = h.semestre_id
+                       WHERE s.encerrado_em IS NOT NULL) AS encerrado
+        """,
+        (aluno_id, aluno_id), um=True,
+    )
+
+
 def excluir_aluno(aluno_id):
     conexao = conectar()
     cursor = conexao.cursor()
@@ -878,6 +913,18 @@ def atualizar_disciplina(disciplina_id, **campos):
         return disciplina
     finally:
         conexao.close()
+
+
+def disciplina_tem_historico(disciplina_id):
+    return consultar(
+        """
+        SELECT EXISTS (SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                       WHERE a.disciplina_id = %s)
+            OR EXISTS (SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
+                       WHERE a.disciplina_id = %s) AS tem_historico
+        """,
+        (disciplina_id, disciplina_id), um=True,
+    )["tem_historico"]
 
 
 def excluir_disciplina(disciplina_id):
@@ -1153,6 +1200,39 @@ def inserir_avaliacao_se_couber(disciplina_id, nome, peso):
             (disciplina_id, nome, peso),
         )
         avaliacao = cursor.fetchone()
+        conexao.commit()
+        return {"avaliacao": avaliacao}
+    finally:
+        conexao.close()
+
+
+def atualizar_avaliacao_se_couber(avaliacao_id, disciplina_id, **campos):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        # O mesmo bloqueio do POST serializa as alterações de peso da disciplina.
+        cursor.execute("SELECT id FROM disciplinas WHERE id = %s FOR UPDATE", (disciplina_id,))
+        if cursor.fetchone() is None:
+            return None
+        cursor.execute("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,))
+        atual = cursor.fetchone()
+        if atual is None:
+            return None
+        cursor.execute(
+            "SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s AND id <> %s",
+            (disciplina_id, avaliacao_id),
+        )
+        soma = int(cursor.fetchone()["soma"])
+        if soma + campos.get("peso", atual["peso"]) > 100:
+            return {"soma": soma}
+        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+        cursor.execute(f"UPDATE avaliacoes SET {colunas} WHERE id = %s RETURNING *",
+                       tuple(campos.values()) + (avaliacao_id,))
+        avaliacao = cursor.fetchone()
+        if "peso" in campos:
+            cursor.execute("SELECT aluno_id FROM notas WHERE avaliacao_id = %s", (avaliacao_id,))
+            for nota in cursor.fetchall():
+                _recalcular_media(cursor, nota["aluno_id"])
         conexao.commit()
         return {"avaliacao": avaliacao}
     finally:
@@ -1819,8 +1899,6 @@ def medias_por_aluno(professor_id=None):
 
 
 def percentuais_por_aluno(professor_id=None):
-    import regras  # aqui para nao criar dependencia circular no topo
-
     linhas = consultar(
         """
         SELECT m.aluno_id,
@@ -1837,5 +1915,5 @@ def percentuais_por_aluno(professor_id=None):
     )
     resultado = {}
     for linha in linhas:
-        resultado.setdefault(linha["aluno_id"], []).append(regras.percentual(linha["presentes"], linha["aulas"]))
+        resultado.setdefault(linha["aluno_id"], []).append((linha["presentes"], linha["aulas"]))
     return resultado

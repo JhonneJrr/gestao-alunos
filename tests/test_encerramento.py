@@ -120,7 +120,7 @@ def _preparar_escrita(operacao, aluno, nome):
     aula = db.inserir_aula(disciplina_id, hoje, "08:00", "09:00")
     if operacao != "matricular":
         db.matricular(aluno_id, disciplina_id)
-    if operacao in ("lancar_nota", "apagar_nota", "excluir_aluno"):
+    if operacao in ("lancar_nota", "apagar_nota"):
         db.lancar_nota(avaliacao["id"], aluno_id, 5)
     if operacao == "reativar_aula":
         db.atualizar_aula(aula["id"], status="cancelada")
@@ -177,6 +177,10 @@ def test_escrita_funciona_aberto_e_da_409_encerrado_sem_mudar_leituras(cliente, 
         assert db.buscar_aluno(aluno["id"]) is None
         aluno = db.inserir_aluno("Ana", 20, "1", 0)
     disciplina, (metodo, url, dados, _) = _preparar_escrita(operacao, aluno, "Encerrada")
+    if operacao == "excluir_aluno":
+        # Só o cenário encerrado tem histórico; aluno com nota já não pode sair no aberto.
+        avaliacao = db.listar_avaliacoes(disciplina["id"])[0]
+        db.lancar_nota(avaliacao["id"], aluno["id"], 5)
     leituras = _leituras(disciplina["id"], aluno["id"], semestre["id"])
     antes = []
     for leitura in leituras:
