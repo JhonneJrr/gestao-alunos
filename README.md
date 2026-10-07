@@ -125,7 +125,7 @@ disciplinas (com dados restritos a elas) e A somente o próprio `aluno_id`.
 | POST, DELETE | `/alunos/{aluno_id}/matricular/{disciplina_id}` | E |
 | GET | `/alunos/{aluno_id}/disciplinas` | E, P, A |
 | POST, GET | `/disciplinas/{disciplina_id}/avaliacoes` | E, P |
-| DELETE | `/avaliacoes/{avaliacao_id}` | E, P (disciplina da avaliação) |
+| PATCH, DELETE | `/avaliacoes/{avaliacao_id}` | E, P (disciplina da avaliação; PATCH muda nome e peso, as notas ficam) |
 | PUT, DELETE | `/avaliacoes/{avaliacao_id}/notas/{aluno_id}` | E, P (disciplina da avaliação; lançar/limpar nota) |
 | GET | `/alunos/{aluno_id}/boletim` | E, P, A |
 | GET | `/avaliacoes/pendentes` | E, P |
