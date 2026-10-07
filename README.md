@@ -184,7 +184,8 @@ escritas nas disciplinas do semestre; as consultas e o resumo continuam disponí
 
 ## Rodando com Docker
 
-Pré-requisito: Docker Desktop instalado e em execução.
+Pré-requisito: Docker em execução (Docker Desktop, ou Docker Engine dentro do
+WSL2; neste caso rode os comandos abaixo dentro do Ubuntu, ou com `wsl` na frente).
 
 No `.env` local já existente, configure `SECRET_KEY` com uma chave longa e
 aleatória e `CORS_ORIGINS` com as origens do front separadas por vírgula,
