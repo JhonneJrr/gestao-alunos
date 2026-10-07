@@ -1,5 +1,13 @@
-# Blueprint da Render para a API (Render > New > Blueprint).
-# DATABASE_URL e CORS_ORIGINS sao preenchidas a mao no painel (sync: false).
+# Blueprint da Render para a API e o banco (Render > New > Blueprint).
+# Nada para preencher a mao: a Render cria o PostgreSQL, liga a DATABASE_URL e gera a SECRET_KEY.
+# O PostgreSQL gratuito da Render expira em 30 dias; depois disso, crie outro ou troque a DATABASE_URL.
+databases:
+  - name: gestao-alunos-db
+    plan: free
+    databaseName: gestao
+    user: gestao
+    postgresMajorVersion: "16"
+
 services:
   - type: web
     name: gestao-alunos-api
@@ -14,6 +22,8 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: gestao-alunos-db
+          property: connectionString
       - key: CORS_ORIGINS
-        sync: false
+        value: https://gestao-escola.felipefelipejulio242.workers.dev
