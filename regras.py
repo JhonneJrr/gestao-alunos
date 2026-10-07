@@ -1,5 +1,7 @@
 """REGRAS PURAS (sem banco, sem HTTP): contas de media, frequencia e situacao."""
 
+from datetime import date
+
 
 def media_ponderada(pares):
     # pares = [(valor, peso), ...] so das notas ja lancadas
@@ -220,3 +222,28 @@ def conferir_proposta(proposta, disciplinas, grades, professores):
             return aceitas, recusadas
         # A grade atual das recusadas volta à comparação na próxima passada.
         ids_recusados.update(novos_recusados)
+
+
+ANO_LETIVO_INICIO = date(2026, 1, 1)
+ANO_LETIVO_FIM = date(2026, 12, 31)
+
+
+def validar_evento(evento):
+    # evento já traz o conjunto completo: titulo, data, fim, hora_inicio, hora_fim, todas_turmas, turma_ids.
+    # Devolve o texto do primeiro problema ou None.
+    if not evento["titulo"].strip():
+        return "Dê um título ao evento."
+    if not ANO_LETIVO_INICIO <= evento["data"] <= ANO_LETIVO_FIM:
+        return "A data precisa estar no ano letivo de 2026."
+    if evento["fim"] is not None:
+        if evento["fim"] < evento["data"]:
+            return "O fim precisa ser no mesmo dia ou depois do início."
+        if evento["fim"] > ANO_LETIVO_FIM:
+            return "A data precisa estar no ano letivo de 2026."
+    if (evento["hora_inicio"] is None) != (evento["hora_fim"] is None):
+        return "Preencha os dois horários ou deixe os dois em branco."
+    if evento["hora_inicio"] is not None and evento["hora_fim"] <= evento["hora_inicio"]:
+        return "O horário de fim precisa ser depois do início."
+    if not evento["todas_turmas"] and not evento["turma_ids"]:
+        return "Escolha pelo menos uma turma."
+    return None

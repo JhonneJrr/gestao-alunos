@@ -309,6 +309,65 @@ class IAGradeSaida(BaseModel):
 
 
 # --------------------------------------------------------------------------
+# EVENTOS (calendário)
+# --------------------------------------------------------------------------
+
+TIPOS_DE_EVENTO = Literal["prova", "entrega", "evento", "gincana", "reuniao", "conselho", "feriado", "bimestre"]
+HORA = r"^(?:[01]\d|2[0-3]):[0-5]\d$"
+
+
+class EventoEntrada(BaseModel):
+    # Os textos de erro de conteúdo (título, datas, horários, turmas) saem de regras.validar_evento.
+    tipo: TIPOS_DE_EVENTO
+    titulo: str = Field(max_length=120)
+    data: date
+    fim: Optional[date] = None
+    hora_inicio: Optional[str] = Field(default=None, pattern=HORA)
+    hora_fim: Optional[str] = Field(default=None, pattern=HORA)
+    todas_turmas: bool = True
+    turma_ids: List[int] = []
+    disciplina_id: Optional[int] = None
+    descricao: str = Field(default="", max_length=500)
+
+
+class EventoAtualizacao(BaseModel):
+    tipo: Optional[TIPOS_DE_EVENTO] = None
+    titulo: Optional[str] = Field(default=None, max_length=120)
+    data: Optional[date] = None
+    fim: Optional[date] = None
+    hora_inicio: Optional[str] = Field(default=None, pattern=HORA)
+    hora_fim: Optional[str] = Field(default=None, pattern=HORA)
+    todas_turmas: Optional[bool] = None
+    turma_ids: Optional[List[int]] = None
+    disciplina_id: Optional[int] = None
+    descricao: Optional[str] = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def validar_campos(self):
+        campos = self.model_dump(exclude_unset=True)
+        if not campos:
+            raise ValueError("Informe ao menos um campo")
+        for campo in ("tipo", "titulo", "data", "todas_turmas", "turma_ids", "descricao"):
+            if campo in campos and campos[campo] is None:
+                raise ValueError(f"{campo} não pode ser nulo")
+        return self
+
+
+class EventoSaida(BaseModel):
+    id: int
+    tipo: str
+    titulo: str
+    data: date
+    fim: Optional[date]
+    hora_inicio: Optional[str]
+    hora_fim: Optional[str]
+    todas_turmas: bool
+    turma_ids: List[int]
+    disciplina_id: Optional[int]
+    descricao: str
+
+
+# --------------------------------------------------------------------------
 # AUTH
 # --------------------------------------------------------------------------
 

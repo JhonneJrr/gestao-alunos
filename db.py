@@ -1406,6 +1406,100 @@ def excluir_aviso(aviso_id):
 
 
 # --------------------------------------------------------------------------
+# EVENTOS (calendário)
+# --------------------------------------------------------------------------
+
+_COLUNAS_EVENTO = """
+    e.id, e.tipo, e.titulo, e.data, e.fim,
+    to_char(e.hora_inicio, 'HH24:MI') AS hora_inicio, to_char(e.hora_fim, 'HH24:MI') AS hora_fim,
+    e.todas_turmas, e.disciplina_id, e.descricao,
+    ARRAY(SELECT et.turma_id FROM eventos_turmas et WHERE et.evento_id = e.id ORDER BY et.turma_id) AS turma_ids
+"""
+
+
+def listar_eventos(usuario, de=None, ate=None):
+    # O recorte por perfil mora aqui: escola vê tudo; professor e aluno, os gerais e os das turmas deles.
+    condicoes = []
+    valores = []
+    if usuario["perfil"] == "professor":
+        condicoes.append("""(e.todas_turmas OR EXISTS (
+            SELECT 1 FROM eventos_turmas et JOIN disciplinas d ON d.turma_id = et.turma_id
+            WHERE et.evento_id = e.id AND d.professor_id = %s))""")
+        valores.append(usuario["id"])
+    elif usuario["perfil"] == "aluno":
+        condicoes.append("""(e.todas_turmas OR EXISTS (
+            SELECT 1 FROM eventos_turmas et JOIN disciplinas d ON d.turma_id = et.turma_id
+            JOIN matriculas m ON m.disciplina_id = d.id
+            WHERE et.evento_id = e.id AND m.aluno_id = %s))""")
+        valores.append(usuario["aluno_id"])
+    if de is not None:
+        condicoes.append("COALESCE(e.fim, e.data) >= %s")
+        valores.append(de)
+    if ate is not None:
+        condicoes.append("e.data <= %s")
+        valores.append(ate)
+    onde = (" WHERE " + " AND ".join(condicoes)) if condicoes else ""
+    return consultar(
+        f"SELECT {_COLUNAS_EVENTO} FROM eventos e{onde} ORDER BY e.data, e.hora_inicio, e.id",
+        tuple(valores),
+    )
+
+
+def buscar_evento(evento_id):
+    return consultar(f"SELECT {_COLUNAS_EVENTO} FROM eventos e WHERE e.id = %s", (evento_id,), um=True)
+
+
+def turmas_existem(turma_ids):
+    achadas = consultar("SELECT id FROM turmas WHERE id = ANY(%s)", (list(turma_ids),))
+    return len(achadas) == len(set(turma_ids))
+
+
+def disciplina_existe(disciplina_id):
+    return consultar("SELECT 1 AS ok FROM disciplinas WHERE id = %s", (disciplina_id,), um=True) is not None
+
+
+def salvar_evento(evento, evento_id=None):
+    # Cria (evento_id None) ou troca o evento inteiro; as turmas vão juntas, na mesma transação.
+    campos = (
+        evento["tipo"], evento["titulo"], evento["data"], evento["fim"], evento["hora_inicio"],
+        evento["hora_fim"], evento["todas_turmas"], evento["disciplina_id"], evento["descricao"],
+    )
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        if evento_id is None:
+            cursor.execute(
+                """INSERT INTO eventos (tipo, titulo, data, fim, hora_inicio, hora_fim, todas_turmas,
+                                        disciplina_id, descricao)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                campos,
+            )
+            evento_id = cursor.fetchone()["id"]
+        else:
+            cursor.execute(
+                """UPDATE eventos SET tipo = %s, titulo = %s, data = %s, fim = %s, hora_inicio = %s,
+                          hora_fim = %s, todas_turmas = %s, disciplina_id = %s, descricao = %s
+                   WHERE id = %s""",
+                campos + (evento_id,),
+            )
+            cursor.execute("DELETE FROM eventos_turmas WHERE evento_id = %s", (evento_id,))
+        for turma_id in sorted(set(evento["turma_ids"])):
+            cursor.execute(
+                "INSERT INTO eventos_turmas (evento_id, turma_id) VALUES (%s, %s)", (evento_id, turma_id),
+            )
+        cursor.execute(f"SELECT {_COLUNAS_EVENTO} FROM eventos e WHERE e.id = %s", (evento_id,))
+        salvo = cursor.fetchone()
+        conexao.commit()
+        return salvo
+    finally:
+        conexao.close()
+
+
+def excluir_evento(evento_id):
+    return executar("DELETE FROM eventos WHERE id = %s", (evento_id,)) > 0
+
+
+# --------------------------------------------------------------------------
 # DASHBOARD (consultas em bloco, 1 por assunto, sem N+1)
 # --------------------------------------------------------------------------
 
