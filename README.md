@@ -330,36 +330,35 @@ Para parar os contêineres, use `docker compose down`; os dados ficam no volume
 ## Produção
 
 Link de produção (front): https://gestao-escola.felipefelipejulio242.workers.dev
+Link de produção (API): A PREENCHER depois do deploy.
 
-O front está publicado na Cloudflare (Workers com arquivos estáticos). A API e o
-PostgreSQL rodam em Docker na máquina da apresentação (seção "Rodando com Docker");
-o front publicado chama `http://localhost:8000`, e o navegador pede permissão de
-acesso à rede local na primeira chamada.
+Arquitetura: o front fica na **Cloudflare** (Workers com arquivos estáticos); a API e o
+PostgreSQL ficam na **Render** (plano gratuito), descritos no `render.yaml`; o assistente de
+grade usa o **Gemini**. As tabelas são criadas sozinhas na subida da API.
 
-Para publicar também a API na nuvem, o caminho preparado é PostgreSQL na **Neon** e
-API na **Render** (plano gratuito). As tabelas são criadas sozinhas na subida da API.
-
-1. **Neon** (neon.tech): crie um projeto (escolha a região mais perto da Render) e copie a
-   *connection string* (`postgresql://usuario:senha@host/banco?sslmode=require`).
-2. **Render** (render.com): *New > Blueprint*, escolha este repositório; o
-   `render.yaml` já descreve o serviço (build `pip install -r requirements.txt`, start
-   `uvicorn main:app --host 0.0.0.0 --port $PORT`, `SECRET_KEY` gerada pela Render).
-   Preencha as duas variáveis marcadas como manuais:
-   - `DATABASE_URL`: a connection string da Neon;
-   - `CORS_ORIGINS`: o endereço do front na Cloudflare (por exemplo
-     `https://gestao-escola.felipefelipejulio242.workers.dev`; vários endereços separados por vírgula).
-3. **Dados de demonstração** (uma vez, da sua máquina, apontando para a Neon; o
-   seed APAGA todas as tabelas do banco indicado):
+1. **Render** (render.com): *New > Blueprint*, escolha este repositório e o ramo `main`. O
+   `render.yaml` cria a API (`gestao-alunos-api`: build `pip install -r requirements.txt`, start
+   `uvicorn main:app --host 0.0.0.0 --port $PORT`) e o PostgreSQL (`gestao-alunos-db`), liga a
+   `DATABASE_URL`, gera a `SECRET_KEY` e já define o `CORS_ORIGINS` com o endereço do front.
+   Preencha só a `GEMINI_API_KEY` (sem ela o assistente de grade responde 503 e o resto do
+   sistema funciona). Recomendado em `GEMINI_MODEL`: `gemini-3.5-flash,gemini-3.8-flash`.
+2. **Dados de demonstração** (uma vez, da sua máquina, apontando para o banco da Render; o
+   seed APAGA todas as tabelas do banco indicado). Use a *External Database URL* do painel
+   do banco:
    ```powershell
-   $env:DATABASE_URL = "postgresql://...?sslmode=require"
+   $env:DATABASE_URL = "postgresql://..."
    & $python seed.py --apagar-tudo
    ```
    As datas do seed são relativas ao dia em que ele roda; rode-o perto da apresentação.
-4. **Cloudflare**: no projeto do front defina `VITE_API_URL` com o endereço público
-   da API da Render (sem barra no final) e faça o deploy; depois volte à Render e confira o
-   `CORS_ORIGINS`.
-5. Conferência: `GET <api>/` responde 200; entre no front com `escola@escola.com` e
+3. **Cloudflare**: no projeto do front defina a variável de build `VITE_API_URL` com o endereço
+   público da API da Render (sem barra no final) e refaça o deploy.
+4. Conferência: `GET <api>/` responde 200; entre no front com `escola@escola.com` e
    senha `escola123` (ou o `SEED_SENHA` usado no seed).
 
-No plano gratuito da Render a API dorme depois de alguns minutos sem uso e a
-primeira chamada demora de 30 a 60 segundos: abra o link antes de apresentar.
+Observações:
+- No plano gratuito da Render a API dorme depois de alguns minutos sem uso e a primeira
+  chamada demora de 30 a 60 segundos: abra o link antes de apresentar.
+- O PostgreSQL gratuito da Render expira em 30 dias. Para um link duradouro, crie um banco
+  na **Neon** (neon.tech) e troque a `DATABASE_URL` no painel da Render pela *connection
+  string* dela (`postgresql://usuario:senha@host/banco?sslmode=require`).
+- A pilha também roda inteira em Docker, na própria máquina (seção "Rodando com Docker").
