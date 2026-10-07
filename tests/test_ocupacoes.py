@@ -184,10 +184,12 @@ def test_portal_ocupacoes_preserva_recorte_por_perfil(cliente, escola, professor
 @pytest.mark.parametrize("motivo, nome, mensagem", [
     ("Outra escola", "Professor A", "Choca com um horário ocupado de Professor A (terça, 10:00–11:40: Outra escola)."),
     ("", "Professor A", "Choca com um horário ocupado de Professor A (terça, 10:00–11:40)."),
-    ("", None, "Choca com um horário ocupado de a@escola.com (terça, 10:00–11:40)."),
+    ("", None, "Choca com um horário ocupado de Professor {id} (terça, 10:00–11:40)."),
 ])
 def test_grade_choque_com_ocupacao_preserva_grade_e_aulas(cliente, escola, professor_a, motivo, nome, mensagem):
     professor_id = professor_a["usuario"]["id"]
+    # Sem nome, a mensagem usa "Professor <id>" (nunca o e-mail).
+    mensagem = mensagem.replace("{id}", str(professor_id))
     db.executar("UPDATE usuarios SET nome = %s WHERE id = %s", (nome, professor_id))
     db.salvar_ocupacoes(professor_id, [{**horario(inicio="10:00", fim="11:40"), "motivo": motivo}])
     caminho = f"/disciplinas/{professor_a['disciplina']['id']}/grade"
