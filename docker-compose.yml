@@ -30,7 +30,7 @@ services:
       SECRET_KEY: "${SECRET_KEY:?defina SECRET_KEY no arquivo .env}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
-      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash,gemini-3.5-flash}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.5-flash,gemini-3.8-flash}"
 
 volumes:
   pgdata:
