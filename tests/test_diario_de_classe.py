@@ -246,6 +246,16 @@ def test_trocar_recurso_revalida_aulas_futuras(cliente, cenario, recurso, origem
     assert db.buscar_disciplina(c["disc_a"])[recurso] == a[recurso]
 
 
+def test_trocar_professor_ignora_aula_da_grade_em_feriado(cliente, cenario, professor_b):
+    c = cenario
+    assert salvar_grade(cliente, c["escola"], c["disc_a"], [faixa(1, "13:30", "15:10")]).status_code == 200
+    feriado(SEGUNDA)
+    caminho = f"/disciplinas/{c['disc_a']}"
+    # a aula gerada pela grade cai no feriado, mas isso nao impede trocar o professor
+    assert cliente.patch(caminho, headers=c["escola"], json={"professor_id": professor_b["usuario"]["id"]}).status_code == 200
+    assert db.buscar_disciplina(c["disc_a"])["professor_id"] == professor_b["usuario"]["id"]
+
+
 def test_trocar_professor_confere_ocupacao_na_extra(cliente, cenario, professor_b):
     c = cenario
     assert aula_direta(cliente, c, SEGUNDA).status_code == 201

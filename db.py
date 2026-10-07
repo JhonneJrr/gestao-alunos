@@ -1836,7 +1836,7 @@ def aulas_futuras_do_semestre(semestre_id, disciplina_id=None, professor_id=None
     # Sem semestre_id, confere todas as aulas futuras do professor (menos as de semestre encerrado); sala_id e a sala efetiva.
     return consultar(
         """
-        SELECT a.id, a.disciplina_id, a.data,
+        SELECT a.id, a.disciplina_id, a.data, a.origem, a.remarcada_de,
                EXTRACT(ISODOW FROM a.data)::int AS dia_semana,
                to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
                to_char(a.hora_fim, 'HH24:MI') AS hora_fim,

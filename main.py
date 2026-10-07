@@ -235,6 +235,9 @@ def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
         if choque is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
         for aula in db.aulas_futuras_do_semestre(semestre["id"], disciplina_id=disciplina_id):
+            # Aula da grade segue a grade (ja conferida acima); so extras e remarcadas sao revalidadas.
+            if aula["origem"] != "extra" and aula["remarcada_de"] is None:
+                continue
             sala_id = aula["sala_pedido_id"] if aula["sala_pedido_id"] is not None else aula["sala_grade_id"]
             if sala_id is None or novos["sala_id"] != atual["sala_id"]:
                 sala_id = novos["sala_id"]
