@@ -152,3 +152,15 @@ Totais: 69 achados da auditoria, mais 7 meus que ela não tinha (marcados `M`). 
 - O professor pode **marcar a própria prova** e **informar a própria disponibilidade**?
 - O semestre novo **copia** disciplinas, grades e matrículas do anterior?
 - Excluir disciplina ou aluno com histórico deve ser **proibido, arquivado ou confirmado**?
+
+## Status das correcoes (07/10/2026)
+
+Corrigido no ramo `fase10-grade-agenda`, cada item com teste na suite:
+
+- Etapa 1 (e86d853): turma do aluno e matricula automatica R1 a R5 (`docs/superpowers/specs/2026-10-07-att3-turma-do-aluno-design.md`).
+- Lote T2a (043bd61, a07ddc9, 884eb87): grade que preserva aulas futuras canceladas, remarcadas ou com chamada; aula avulsa com as mesmas conferencias do pedido; chamada recusa data fora do semestre, sem aula prevista, feriado e aluno nao matriculado; reativar aula reconfere; uma aula por disciplina por dia; pedido so em data futura; ocupacoes e troca de professor, sala ou turma conferem as aulas futuras (a aula da grade nao e revalidada por feriado); eventos por turma e pelo ano do semestre; `/portal/estado` so do semestre exibido.
+- Lote T2b (40375e0, 53397c0): choque de horario do aluno ao matricular (3.1), matricula repetida (3.5), `PATCH /avaliacoes/{id}` (7.9), exclusao de disciplina e de aluno com nota ou chamada recusada (9.1, 9.2) e frequencia geral por total de presencas sobre total de aulas (7.4).
+
+Consequencia para quem testa: uma disciplina ou aluno que recebeu nota ou chamada nao e mais excluido pela API; os testes de navegador deixam esse historico ate o proximo `python seed.py --apagar-tudo`.
+
+Fora desta etapa, seguem como estao: aprovacao por disciplina (7.2), avaliacao pendente depois da primeira nota (7.6), vigencia de matricula, frequencia por horas, feriado por turma, professor marcando prova ou informando disponibilidade, copiar ou editar semestre.
