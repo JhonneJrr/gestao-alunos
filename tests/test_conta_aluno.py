@@ -9,6 +9,54 @@ import auth
 import db
 
 
+@pytest.mark.parametrize("perfil", ["escola", "professor"])
+@pytest.mark.parametrize("email", ["equipe@escola.com", "novo@escola.com"])
+def test_patch_email_nao_altera_conta_de_equipe_vinculada(cliente, escola, perfil, email, monkeypatch):
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    usuario = db.inserir_usuario("equipe@escola.com", auth.gerar_hash("senha123"), perfil, aluno["id"])
+    senha_nova = "nova1234"
+    monkeypatch.setattr(auth, "gerar_senha_provisoria", lambda: senha_nova)
+    assert cliente.post("/auth/login", json={"email": usuario["email"], "senha": "senha123"}).status_code == 200
+    resposta = cliente.patch(f"/alunos/{aluno['id']}", headers=escola, json={
+        "email": email, "nome": "Mudou", "idade": 22, "matricula": "2", "media": 8,
+    })
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Aluno vinculado a uma conta de equipe; não é possível alterar o acesso"}
+    assert db.buscar_aluno(aluno["id"]) == aluno
+    assert db.buscar_usuario(usuario["id"]) == usuario
+    antiga = cliente.post("/auth/login", json={"email": usuario["email"], "senha": "senha123"})
+    assert antiga.status_code == 200 and antiga.json()["perfil"] == perfil
+    for tentativa in {usuario["email"], email}:
+        assert cliente.post("/auth/login", json={"email": tentativa, "senha": senha_nova}).status_code == 401
+    normal = db.inserir_aluno("Bia", 21, "3", 0)
+    db.inserir_usuario("bia@escola.com", usuario["senha_hash"], "aluno", normal["id"])
+    positiva = cliente.patch(f"/alunos/{normal['id']}", headers=escola, json={"email": "acesso@escola.com"})
+    assert positiva.status_code == 200
+    assert positiva.json()["senha_provisoria_texto"] == senha_nova
+    login = cliente.post("/auth/login", json={
+        "email": "acesso@escola.com", "senha": positiva.json()["senha_provisoria_texto"],
+    })
+    assert login.status_code == 200
+    assert login.json()["perfil"] == "aluno" and login.json()["aluno_id"] == normal["id"]
+
+
+@pytest.mark.parametrize("perfil", ["escola", "professor"])
+def test_criar_usuario_rejeita_aluno_id_para_equipe(cliente, escola, perfil):
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    dados = {"email": "nova@escola.com", "senha": "senha123", "perfil": perfil, "aluno_id": aluno["id"]}
+    resposta = cliente.post("/usuarios", json=dados, headers=escola)
+    assert resposta.status_code == 422
+    assert resposta.json() == {"detail": "Somente usuário aluno pode ter aluno_id"}
+    assert db.buscar_usuario_por_email(dados["email"]) is None
+    dados["perfil"] = "aluno"
+    positiva = cliente.post("/usuarios", json=dados, headers=escola)
+    assert positiva.status_code == 201
+    assert positiva.json()["perfil"] == "aluno" and positiva.json()["aluno_id"] == aluno["id"]
+    dados.update(email="equipe@escola.com", perfil=perfil, aluno_id=None)
+    equipe = cliente.post("/usuarios", json=dados, headers=escola)
+    assert equipe.status_code == 201 and equipe.json()["perfil"] == perfil
+
+
 def test_patch_email_cria_acesso_e_devolve_senha_uma_vez(cliente, prof):
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     url = f"/alunos/{aluno['id']}"

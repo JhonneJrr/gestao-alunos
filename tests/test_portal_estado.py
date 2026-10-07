@@ -1,9 +1,31 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
+from psycopg2.extras import RealDictCursor
 
 import auth
 import db
+
+
+@pytest.mark.parametrize("perfil", ["escola", "professor"])
+def test_email_de_equipe_vinculada_nao_aparece_como_email_de_aluno(cliente, escola, professor_a, professor_b, perfil):
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    normal = db.inserir_aluno("Bia", 21, "2", 0)
+    if perfil == "professor":
+        equipe = professor_b["usuario"]
+        db.executar("UPDATE usuarios SET aluno_id = %s WHERE id = %s", (aluno["id"], equipe["id"]))
+    else:
+        equipe = db.inserir_usuario("equipe@escola.com", professor_a["usuario"]["senha_hash"], perfil, aluno["id"])
+    db.inserir_usuario("bia@escola.com", professor_a["usuario"]["senha_hash"], "aluno", normal["id"])
+    for item in (aluno, normal):
+        db.matricular(item["id"], professor_a["disciplina"]["id"])
+    assert db.buscar_usuario(equipe["id"])["aluno_id"] == aluno["id"]
+    assert cliente.post("/auth/login", json={"email": equipe["email"], "senha": "senha123"}).status_code == 200
+    for headers in (escola, professor_a["headers"]):
+        corpo = estado(cliente, headers)
+        alunos = {a["id"]: a for a in corpo["alunos"]}
+        assert alunos[aluno["id"]]["email"] is None
+        assert alunos[normal["id"]]["email"] == "bia@escola.com"
 
 
 @pytest.fixture
@@ -238,6 +260,54 @@ def test_chamada_feita_sem_linha_do_aluno_nao_expoe_colega(cliente, escola, cena
     assert aula_aluno["chamada"] == []
 
 
+@pytest.mark.parametrize("perfil", ["escola", "professor", "aluno"])
+def test_consultas_do_estado_nao_crescem_com_aulas_com_chamada(cliente, escola, professor_a, cenario, monkeypatch, perfil):
+    headers = {"escola": escola, "professor": professor_a["headers"], "aluno": cenario["headers"]}[perfil]
+    contagem = {"conexoes": 0, "consultas": 0}
+    getconn = db._pool.getconn
+
+    class CursorContador(RealDictCursor):
+        def execute(self, *args, **kwargs):
+            contagem["consultas"] += 1
+            return super().execute(*args, **kwargs)
+
+    def contar_conexao(*args, **kwargs):
+        contagem["conexoes"] += 1
+        conexao = getconn(*args, **kwargs)
+        monkeypatch.setattr(conexao, "cursor_factory", CursorContador)
+        return conexao
+
+    monkeypatch.setattr(db._pool, "getconn", contar_conexao)
+    esperada = [{"aluno_id": cenario["aluno"]["id"], "presente": True}]
+    if perfil != "aluno":
+        esperada.append({"aluno_id": cenario["colega"]["id"], "presente": False})
+    poucas = cliente.get("/portal/estado", headers=headers)
+    assert poucas.status_code == 200
+    contagem_poucas = contagem.copy()
+    assert contagem_poucas["conexoes"] > 0
+    assert contagem_poucas["consultas"] > contagem_poucas["conexoes"]
+    aula = next(a for a in poucas.json()["aulas"] if a["id"] == cenario["aula_a"]["id"])
+    assert aula["chamada_feita"] is True and aula["chamada"] == esperada
+    novas = []
+    for dias in range(20):
+        data = date(2026, 10, 11) + timedelta(days=dias)
+        nova = db.inserir_aula(cenario["da"], data)
+        db.registrar_chamada(cenario["da"], data, [
+            {"aluno_id": cenario["aluno"]["id"], "presente": True},
+            {"aluno_id": cenario["colega"]["id"], "presente": False},
+        ])
+        novas.append(nova["id"])
+    contagem.update(conexoes=0, consultas=0)
+    muitas = cliente.get("/portal/estado", headers=headers)
+    assert muitas.status_code == 200
+    assert len(muitas.json()["aulas"]) == len(poucas.json()["aulas"]) + 20
+    aulas = {a["id"]: a for a in muitas.json()["aulas"]}
+    for aula_id in [cenario["aula_a"]["id"], *novas]:
+        assert aulas[aula_id]["chamada_feita"] is True
+        assert aulas[aula_id]["chamada"] == esperada
+    assert contagem == contagem_poucas
+
+
 def test_sem_ativo_usa_maior_encerrado_em_e_reutiliza_resumo(cliente, escola, professor_a, semestre, cenario):
     db.encerrar_semestre(semestre["id"])
     novo = db.inserir_semestre("Mais antigo", date(2025, 1, 1), date(2025, 6, 1))
@@ -268,6 +338,45 @@ def test_professor_sem_disciplina_tem_listas_vazias_com_200(cliente, escola, pro
     assert corpo["professores"] == [{k: usuario[k] for k in ("id", "nome", "email")}]
     for chave in ("alunos", "disciplinas", "matriculas", "avaliacoes", "notas", "aulas", "avisos", "metricas", "semestres_encerrados"):
         assert corpo[chave] == []
+
+
+def test_aluno_sem_vinculo_tem_listas_vazias_com_200(cliente, cenario, semestre):
+    normal = estado(cliente, cenario["headers"])
+    assert normal["alunos"][0]["id"] == cenario["aluno"]["id"]
+    for chave in ("disciplinas", "matriculas", "avaliacoes", "notas", "aulas", "avisos", "metricas"):
+        assert normal[chave]
+    usuario = db.inserir_usuario("semvinculo@escola.com", "hash", "aluno", None)
+    headers = {"Authorization": f"Bearer {auth.criar_token(usuario)}"}
+    corpo = estado(cliente, headers)
+    assert corpo["usuario"]["aluno_id"] is None
+    assert corpo["semestre"]["id"] == semestre["id"]
+    for chave in ("alunos", "disciplinas", "matriculas", "avaliacoes", "notas", "aulas", "avisos", "metricas", "professores", "semestres_encerrados"):
+        assert corpo[chave] == []
+
+
+def test_matricula_sem_semestre_nao_derruba_estado(cliente, escola, professor_a, criar_aluno_logado, semestre):
+    normal, _ = criar_aluno_logado()
+    sem_semestre, headers_aluno = criar_aluno_logado("Bia", "2", "bia@escola.com")
+    disciplina = professor_a["disciplina"]["id"]
+    legada = db.inserir_disciplina("Legada", 40, professor_a["usuario"]["id"])
+    db.executar("UPDATE disciplinas SET semestre_id = NULL WHERE id = %s", (legada["id"],))
+    assert db.buscar_disciplina(legada["id"])["semestre_id"] is None
+    assert db.buscar_disciplina(disciplina)["semestre_id"] == semestre["id"]
+    db.matricular(normal["id"], disciplina)
+    db.matricular(sem_semestre["id"], legada["id"])
+    db.encerrar_semestre(semestre["id"])
+    for headers in (escola, professor_a["headers"]):
+        corpo = estado(cliente, headers)
+        alunos = {a["id"]: a for a in corpo["alunos"]}
+        disciplinas = {d["id"]: d for d in corpo["disciplinas"]}
+        assert disciplinas[legada["id"]]["nome"] == "Legada"
+        assert "semestre_id" not in disciplinas[legada["id"]]
+        assert alunos[normal["id"]]["semestre_historico"] == semestre["nome"]
+        assert alunos[sem_semestre["id"]]["semestre_historico"] is None
+        assert {m["disciplina_id"] for m in corpo["matriculas"]} == {disciplina, legada["id"]}
+    proprio = estado(cliente, headers_aluno)
+    assert proprio["alunos"][0]["semestre_historico"] is None
+    assert proprio["matriculas"] == [{"aluno_id": sem_semestre["id"], "disciplina_id": legada["id"]}]
 
 
 def test_sem_nenhum_semestre_devolve_null(cliente, escola, semestre):

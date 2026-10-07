@@ -23,7 +23,7 @@ def login(dados: LoginEntrada):
 
 @router.get("/auth/me", response_model=UsuarioSaida)
 def quem_sou_eu(usuario=Depends(auth.usuario_atual)):
-    if usuario["perfil"] == "aluno":
+    if usuario["perfil"] == "aluno" and usuario["aluno_id"] is not None:
         return {**usuario, "nome": db.buscar_aluno(usuario["aluno_id"])["nome"]}
     return usuario
 
@@ -43,6 +43,8 @@ def trocar_senha(dados: TrocaSenhaEntrada, usuario=Depends(auth.usuario_atual)):
 def criar_usuario(dados: UsuarioEntrada):
     if dados.perfil == "aluno" and dados.aluno_id is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Usuário aluno precisa de aluno_id")
+    if dados.perfil != "aluno" and dados.aluno_id is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Somente usuário aluno pode ter aluno_id")
     try:
         return db.inserir_usuario(dados.email, auth.gerar_hash(dados.senha), dados.perfil, dados.aluno_id)
     except UniqueViolation:

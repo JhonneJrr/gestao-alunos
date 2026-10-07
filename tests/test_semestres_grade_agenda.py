@@ -1,15 +1,140 @@
 from datetime import date, time, timedelta
 
 import pytest
+from psycopg2.extensions import TRANSACTION_STATUS_IDLE, TRANSACTION_STATUS_INTRANS
 from psycopg2.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 
 import db
 import seed
 
 
+def test_pool_reutiliza_conexao_fisica_apos_consultas():
+    respostas = []
+    for valor in (1, 2):
+        conexao = db.conectar()
+        try:
+            with conexao.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid() AS pid, %s AS valor", (valor,))
+                respostas.append(cursor.fetchone())
+        finally:
+            conexao.close()
+    primeira, segunda = respostas
+    assert primeira["valor"] == 1 and segunda["valor"] == 2
+    assert primeira["pid"] == segunda["pid"]
+
+
+@pytest.mark.parametrize("operacao", ["disciplina", "matricula"])
+def test_pool_devolve_conexao_apos_erro_de_escrita(operacao):
+    disciplina = db.inserir_disciplina("Python", 40)
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    db.matricular(aluno["id"], disciplina["id"])
+    assert db.aluno_matriculado(aluno["id"], disciplina["id"])
+    anterior = db.consultar("SELECT pg_backend_pid() AS pid", um=True)
+    if operacao == "disciplina":
+        with pytest.raises(UniqueViolation):
+            db.inserir_disciplina("Python", 40)
+    else:
+        with pytest.raises(ForeignKeyViolation):
+            db.matricular(999, disciplina["id"])
+    seguinte = db.consultar("SELECT pg_backend_pid() AS pid", um=True)
+    assert seguinte == anterior
+    assert db.buscar_disciplina(disciplina["id"])["nome"] == "Python"
+    assert db.aluno_matriculado(aluno["id"], disciplina["id"])
+
+
+@pytest.mark.parametrize("morta", ["fechada", "servidor"])
+def test_pool_substitui_conexao_morta(morta):
+    conexao = db.conectar()
+    controle = db.conectar() if morta == "servidor" else None
+    try:
+        with conexao.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid() AS pid, 1 AS valor")
+            anterior = cursor.fetchone()
+            fisica = cursor.connection
+        assert anterior["valor"] == 1
+    finally:
+        conexao.close()
+    if morta == "fechada":
+        fisica.close()
+    else:
+        try:
+            with controle.cursor() as cursor:
+                cursor.execute("SELECT pg_terminate_backend(%s) AS terminou", (anterior["pid"],))
+                assert cursor.fetchone()["terminou"] is True
+        finally:
+            controle.close()
+    nova = db.consultar("SELECT pg_backend_pid() AS pid, 2 AS valor", um=True)
+    assert nova["valor"] == 2
+    assert nova["pid"] != anterior["pid"]
+
+
+def test_pool_close_desfaz_transacao_e_nao_trava_truncate():
+    aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    conexao = db.conectar()
+    controle = db.conectar()
+    try:
+        with conexao.cursor() as cursor:
+            fisica = cursor.connection
+            cursor.execute("SELECT * FROM alunos")
+            assert cursor.fetchall() == [aluno]
+        assert fisica.info.transaction_status == TRANSACTION_STATUS_INTRANS
+        conexao.close()
+        assert not fisica.closed
+        assert fisica.info.transaction_status == TRANSACTION_STATUS_IDLE
+        with controle.cursor() as cursor:
+            cursor.execute("SET LOCAL lock_timeout = '1s'")
+            cursor.execute("TRUNCATE alunos CASCADE")
+            cursor.execute("SELECT COUNT(*) AS n FROM alunos")
+            assert cursor.fetchone()["n"] == 0
+        controle.rollback()
+    finally:
+        conexao.close()
+        controle.close()
+    assert db.buscar_aluno(aluno["id"]) == aluno
+
+
+def test_pool_contexto_commit_rollback_e_autocommit():
+    conexao = db.conectar()
+    try:
+        with conexao as contexto:
+            assert contexto is conexao
+            with contexto.cursor() as cursor:
+                cursor.execute("INSERT INTO alunos (nome, matricula) VALUES ('Ana', '1')")
+        assert db.consultar("SELECT nome FROM alunos", um=True) == {"nome": "Ana"}
+        with pytest.raises(ValueError, match="desfazer"):
+            with conexao:
+                with conexao.cursor() as cursor:
+                    cursor.execute("UPDATE alunos SET nome = 'Mudou'")
+                raise ValueError("desfazer")
+        assert db.consultar("SELECT nome FROM alunos", um=True) == {"nome": "Ana"}
+        conexao.autocommit = True
+        with conexao.cursor() as cursor:
+            cursor.execute("UPDATE alunos SET nome = 'Bia'")
+            assert cursor.connection.autocommit is True
+        assert db.consultar("SELECT nome FROM alunos", um=True) == {"nome": "Bia"}
+    finally:
+        conexao.close()
+    reutilizada = db.conectar()
+    try:
+        assert reutilizada.autocommit is False
+    finally:
+        reutilizada.close()
+
+
 def test_criar_tabelas_duas_vezes_preserva_semestre(semestre):
+    disciplina = db.inserir_disciplina("Python", 40)
+    hoje = date.today()
+    original = db.inserir_aula(disciplina["id"], hoje)
+    remarcada = db.inserir_aula(disciplina["id"], hoje + timedelta(days=2), "09:00", "10:00")
+    db.executar("UPDATE aulas SET remarcada_de = %s WHERE id = %s", (hoje + timedelta(days=1), remarcada["id"]))
+    antes = db.buscar_aula(remarcada["id"])
+    antes_original = db.buscar_aula(original["id"])
+    assert antes["remarcada_de"] == hoje + timedelta(days=1)
+    assert antes["hora_inicio"] == time(9) and antes["hora_fim"] == time(10)
     db.criar_tabelas()
     db.criar_tabelas()
+    assert db.buscar_aula(original["id"]) == antes_original
+    assert db.buscar_aula(remarcada["id"]) == antes
     assert db.semestre_ativo() == semestre
     assert db.consultar("SELECT * FROM semestres") == [semestre]
     nomes = {linha["tablename"] for linha in db.consultar(
@@ -249,9 +374,9 @@ def test_seed_cria_semestre_ativo_antes_das_disciplinas():
     seed.popular()
     hoje = date.today()
     ativo = db.semestre_ativo()
-    assert ativo["nome"] == "Semestre atual"
-    assert ativo["inicio"] == hoje - timedelta(days=30)
-    assert ativo["fim"] == hoje + timedelta(days=120)
+    assert ativo["nome"] == "2026.2"
+    assert ativo["inicio"] == hoje - timedelta(days=63)
+    assert ativo["fim"] == hoje + timedelta(days=70)
     assert db.consultar("SELECT * FROM semestres") == [ativo]
     assert db.contar_disciplinas() == 4
 

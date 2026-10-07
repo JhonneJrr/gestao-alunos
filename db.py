@@ -23,9 +23,11 @@ referência ao escrever criar_tabelas().
 
 import os
 from datetime import date, timedelta
+from threading import Lock
 import psycopg2
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -38,12 +40,66 @@ CONFIG = {
 }
 
 
+_pool = None
+_pool_lock = Lock()
+
+
+class _ConexaoDoPool:
+    def __init__(self, pool, conexao):
+        self._pool = pool
+        self._conexao = conexao
+
+    def __getattr__(self, nome):
+        return getattr(self._conexao, nome)
+
+    @property
+    def autocommit(self):
+        return self._conexao.autocommit
+
+    @autocommit.setter
+    def autocommit(self, valor):
+        self._conexao.autocommit = valor
+
+    def __enter__(self):
+        self._conexao.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self._conexao.__exit__(*args)
+
+    def close(self):
+        if self._conexao is not None:
+            # putconn faz rollback de transacao pendente antes de reutilizar.
+            self._pool.putconn(self._conexao)
+            self._conexao = None
+
+
 def conectar():
-    # Nuvem (Neon/Render) entrega uma URL pronta; local usa o CONFIG de cima
-    url = os.getenv("DATABASE_URL")
-    if url:
-        return psycopg2.connect(url, cursor_factory=RealDictCursor)
-    return psycopg2.connect(cursor_factory=RealDictCursor, **CONFIG)
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                # Nuvem (Neon/Render) entrega uma URL pronta; local usa o CONFIG de cima
+                url = os.getenv("DATABASE_URL")
+                maxconn = int(os.getenv("DB_POOL_MAX", "10"))
+                if url:
+                    _pool = ThreadedConnectionPool(1, maxconn, url, cursor_factory=RealDictCursor)
+                else:
+                    _pool = ThreadedConnectionPool(1, maxconn, cursor_factory=RealDictCursor, **CONFIG)
+    while True:
+        conexao = _pool.getconn()
+        if conexao.closed:
+            _pool.putconn(conexao, close=True)
+            continue
+        try:
+            with conexao.cursor() as cursor:
+                cursor.execute("SELECT 1")
+            conexao.rollback()
+            conexao.autocommit = False
+        except psycopg2.Error:
+            _pool.putconn(conexao, close=True)
+            continue
+        return _ConexaoDoPool(_pool, conexao)
 
 
 # --------------------------------------------------------------------------
@@ -508,9 +564,12 @@ def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
                 VALUES (%s, %s, 'aluno', %s, TRUE)
                 ON CONFLICT (aluno_id) DO UPDATE
                 SET email = EXCLUDED.email, senha_hash = EXCLUDED.senha_hash, senha_provisoria = TRUE
+                WHERE usuarios.perfil = 'aluno'
                 """,
                 (email.lower(), senha_hash, aluno_id),
             )
+            if cursor.rowcount == 0:
+                raise ValueError("Aluno vinculado a uma conta de equipe; não é possível alterar o acesso")
         conexao.commit()
         cursor.close()
         return aluno
@@ -543,20 +602,22 @@ def inserir_disciplina(nome, carga_horaria, professor_id=None):
     if ativo is None:
         raise ValueError("Crie um semestre antes")
     conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute(
-        """
-        INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id)
-        VALUES (%s, %s, %s, %s)
-        RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome
-        """,
-        (nome, carga_horaria, ativo["id"], professor_id),
-    )
-    disciplina = cursor.fetchone()
-    conexao.commit()
-    cursor.close()
-    conexao.close()
-    return disciplina
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            """
+            INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id)
+            VALUES (%s, %s, %s, %s)
+            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome
+            """,
+            (nome, carga_horaria, ativo["id"], professor_id),
+        )
+        disciplina = cursor.fetchone()
+        conexao.commit()
+        cursor.close()
+        return disciplina
+    finally:
+        conexao.close()
 
 
 def listar_disciplinas(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id=None):
@@ -622,18 +683,20 @@ def excluir_disciplina(disciplina_id):
 
 def matricular(aluno_id, disciplina_id):
     conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute(
-        """
-        INSERT INTO matriculas (aluno_id, disciplina_id)
-        VALUES (%s, %s)
-        ON CONFLICT DO NOTHING
-        """,
-        (aluno_id, disciplina_id),
-    )
-    conexao.commit()
-    cursor.close()
-    conexao.close()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            """
+            INSERT INTO matriculas (aluno_id, disciplina_id)
+            VALUES (%s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (aluno_id, disciplina_id),
+        )
+        conexao.commit()
+        cursor.close()
+    finally:
+        conexao.close()
 
 
 def desmatricular(aluno_id, disciplina_id):
@@ -727,7 +790,7 @@ def buscar_usuario(usuario_id):
 
 def emails_dos_alunos(aluno_ids):
     return consultar(
-        "SELECT aluno_id, email FROM usuarios WHERE aluno_id = ANY(%s)",
+        "SELECT aluno_id, email FROM usuarios WHERE perfil = 'aluno' AND aluno_id = ANY(%s)",
         (list(aluno_ids),),
     )
 
@@ -1030,6 +1093,16 @@ def presencas_do_dia(disciplina_id, data):
         ORDER BY p.aluno_id
         """,
         (disciplina_id, data),
+    )
+
+
+def presencas_das_aulas(aula_ids):
+    return consultar(
+        """
+        SELECT aula_id, aluno_id, presente FROM presencas
+        WHERE aula_id = ANY(%s) ORDER BY aula_id, aluno_id
+        """,
+        (list(aula_ids),),
     )
 
 

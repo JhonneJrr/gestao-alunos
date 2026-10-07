@@ -141,6 +141,8 @@ def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
         if erro.diag.constraint_name == "usuarios_email_key":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="E-mail já cadastrado")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matrícula já cadastrada")
+    except ValueError as erro:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(erro))
     if senha is not None:
         atualizado["senha_provisoria_texto"] = senha
     return atualizado

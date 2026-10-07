@@ -25,6 +25,14 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         semestre = encerrados[0]
     semestres_por_id = {s["id"]: s for s in semestres}
 
+    if usuario["perfil"] == "aluno" and aluno_id is None:
+        return {
+            "usuario": quem_sou_eu(usuario), "semestre": semestre,
+            "semestres_encerrados": [], "professores": [], "alunos": [],
+            "disciplinas": [], "matriculas": [], "avaliacoes": [], "notas": [],
+            "aulas": [], "avisos": [], "metricas": [],
+        }
+
     pagina = db.listar_disciplinas(professor_id=professor_id, aluno_id=aluno_id)
     disciplinas = pagina["itens"]
     if pagina["total"] > len(disciplinas):
@@ -64,8 +72,8 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         for materia in materias:
             disciplina_id = materia["disciplina"]["id"]
             matriculas.append({"aluno_id": aluno["id"], "disciplina_id": disciplina_id})
-            historico = semestres_por_id[disciplinas_por_id[disciplina_id]["semestre_id"]]
-            if historico["encerrado_em"] is not None and aluno["semestre_historico"] is None:
+            historico = semestres_por_id.get(disciplinas_por_id[disciplina_id]["semestre_id"])
+            if historico is not None and historico["encerrado_em"] is not None and aluno["semestre_historico"] is None:
                 aluno["semestre_historico"] = historico["nome"]
             for nota in materia["notas"]:
                 if nota["valor"] is not None:
@@ -83,13 +91,16 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         })
 
     aulas = db.aulas_das_disciplinas(disciplinas_por_id)
+    presencas_por_aula = {}
+    for presenca in db.presencas_das_aulas([a["id"] for a in aulas]):
+        if usuario["perfil"] != "aluno" or presenca["aluno_id"] == aluno_id:
+            presencas_por_aula.setdefault(presenca["aula_id"], []).append({
+                "aluno_id": presenca["aluno_id"], "presente": presenca["presente"],
+            })
     for aula in aulas:
         aula["chamada"] = None
         if aula["chamada_feita"]:
-            presencas = db.presencas_do_dia(aula["disciplina_id"], aula["data"])
-            if usuario["perfil"] == "aluno":
-                presencas = [p for p in presencas if p["aluno_id"] == aluno_id]
-            aula["chamada"] = presencas
+            aula["chamada"] = presencas_por_aula.get(aula["id"], [])
 
     pagina = db.listar_avisos(professor_id=professor_id, aluno_id=aluno_id)
     avisos = pagina["itens"]
