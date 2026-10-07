@@ -110,7 +110,7 @@ disciplinas (com dados restritos a elas) e A somente o próprio `aluno_id`.
 | POST | `/alunos` | E |
 | GET | `/alunos` | E, P |
 | GET | `/alunos/{aluno_id}` | E, P, A |
-| PATCH, DELETE | `/alunos/{aluno_id}` | E |
+| PATCH, DELETE | `/alunos/{aluno_id}` | E (o PATCH aceita `email`: cria ou troca o acesso do aluno e devolve `senha_provisoria_texto` uma única vez) |
 | POST | `/disciplinas` | E |
 | GET | `/disciplinas` | E, P, A |
 | PATCH, DELETE | `/disciplinas/{disciplina_id}` | E |
@@ -147,6 +147,7 @@ disciplinas (com dados restritos a elas) e A somente o próprio `aluno_id`.
 | GET | `/disciplinas/{disciplina_id}/frequencia.csv` | E, P |
 | POST | `/semestres/{semestre_id}/encerrar` | E |
 | GET | `/semestres/{semestre_id}/resumo` | E |
+| GET | `/portal/estado` | E, P, A (estado do portal recortado pelo perfil) |
 
 As listas de alunos, disciplinas e avisos aceitam `q`, `pagina` e `tamanho`,
 e retornam `{itens, total, pagina, tamanho}`. A busca de alunos considera nome
@@ -155,6 +156,16 @@ As datas no JSON usam `YYYY-MM-DD` e `matricula` é uma string.
 Avisos por disciplina usam `POST /avisos` com `disciplina_id`; `GET /avisos`
 inclui avisos gerais e filtra os de disciplina conforme o perfil. A agenda,
 as avaliações pendentes e o dashboard também são filtrados para P.
+
+**Estado do portal:** `GET /portal/estado` devolve, em uma chamada, tudo que o
+front precisa para o perfil logado: `usuario`, `semestre` (o ativo; sem ativo, o
+último encerrado), `semestres_encerrados` com resumo (só escola), `professores`,
+`alunos` (com `email` e `semestre_historico`), `disciplinas` com `grade`,
+`matriculas`, `avaliacoes`, `notas`, `aulas` (com `remarcada_de`, `chamada_feita` e
+`chamada`), `avisos` e `metricas`. O recorte por perfil usa as mesmas consultas das
+rotas individuais: o professor só recebe o que é das suas disciplinas e o aluno só
+o que é dele (da chamada, só a própria linha). `aulas[].remarcada_de` guarda a
+primeira data original da aula remarcada.
 
 **Perfis:** a escola é o superconjunto de permissões: administra semestres,
 disciplinas, grade, alunos, matrículas e professores e também opera todas as
@@ -172,4 +183,33 @@ escritas nas disciplinas do semestre; as consultas e o resumo continuam disponí
 
 ## Produção
 
-Link de produção: a definir na Fase 4.
+Link de produção (API): A PREENCHER depois do deploy.
+Link de produção (front): A PREENCHER (ver o README do repositório do front).
+
+Arquitetura: PostgreSQL na **Neon**, API na **Render** (plano gratuito) e o front
+na **Vercel**. As tabelas são criadas sozinhas na subida da API.
+
+1. **Neon** (neon.tech): crie um projeto (escolha a região mais perto da Render) e copie a
+   *connection string* (`postgresql://usuario:senha@host/banco?sslmode=require`).
+2. **Render** (render.com): *New > Blueprint*, escolha este repositório; o
+   `render.yaml` já descreve o serviço (build `pip install -r requirements.txt`, start
+   `uvicorn main:app --host 0.0.0.0 --port $PORT`, `SECRET_KEY` gerada pela Render).
+   Preencha as duas variáveis marcadas como manuais:
+   - `DATABASE_URL`: a connection string da Neon;
+   - `CORS_ORIGINS`: o endereço do front na Vercel (por exemplo
+     `https://seu-projeto.vercel.app`; vários endereços separados por vírgula).
+3. **Dados de demonstração** (uma vez, da sua máquina, apontando para a Neon; o
+   seed APAGA todas as tabelas do banco indicado):
+   ```powershell
+   $env:DATABASE_URL = "postgresql://...?sslmode=require"
+   & $python seed.py --apagar-tudo
+   ```
+   As datas do seed são relativas ao dia em que ele roda; rode-o perto da apresentação.
+4. **Vercel**: no projeto do front defina `VITE_API_URL` com o endereço público da API
+   da Render (sem barra no final) e faça o deploy; depois volte à Render e confira o
+   `CORS_ORIGINS`.
+5. Conferência: `GET <api>/` responde 200; entre no front com `escola@escola.com` e
+   senha `escola123` (ou o `SEED_SENHA` usado no seed).
+
+No plano gratuito da Render a API dorme depois de alguns minutos sem uso e a
+primeira chamada demora de 30 a 60 segundos: abra o link antes de apresentar.
