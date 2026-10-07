@@ -1,5 +1,5 @@
 # Blueprint da Render para a API e o banco (Render > New > Blueprint).
-# Nada para preencher a mao: a Render cria o PostgreSQL, liga a DATABASE_URL e gera a SECRET_KEY.
+# A Render cria o PostgreSQL, liga a DATABASE_URL e gera a SECRET_KEY; preencha a chave do Gemini para usar o assistente.
 # O PostgreSQL gratuito da Render expira em 30 dias; depois disso, crie outro ou troque a DATABASE_URL.
 databases:
   - name: gestao-alunos-db
@@ -27,3 +27,7 @@ services:
           property: connectionString
       - key: CORS_ORIGINS
         value: https://gestao-escola.felipefelipejulio242.workers.dev
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash,gemini-3.5-flash

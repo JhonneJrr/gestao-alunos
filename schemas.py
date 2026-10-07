@@ -213,6 +213,61 @@ class GradeSaida(GradeEntrada):
 
 
 # --------------------------------------------------------------------------
+# ASSISTENTE DE GRADE
+# --------------------------------------------------------------------------
+
+class IAMensagem(BaseModel):
+    papel: Literal["usuario", "ia"]
+    texto: str = Field(min_length=1, max_length=2000)
+
+
+class IAGradeEntrada(BaseModel):
+    mensagens: List[IAMensagem] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def validar_ultima_mensagem(self):
+        if self.mensagens[-1].papel != "usuario":
+            raise ValueError("A última mensagem deve ser do usuário")
+        return self
+
+
+class IAHorarioProposto(BaseModel):
+    # A janela é conferida na regra pura, para devolver o motivo em recusados.
+    dia_semana: int
+    hora_inicio: str
+    hora_fim: str
+
+
+class IAPropostaGerada(BaseModel):
+    disciplina_id: int
+    itens: List[IAHorarioProposto]
+
+
+class IAGradeGerada(BaseModel):
+    resposta: str
+    proposta: List[IAPropostaGerada]
+
+
+class IAPropostaSaida(BaseModel):
+    disciplina_id: int
+    disciplina_nome: str
+    professor_nome: Optional[str]
+    itens: List[GradeItem]
+
+
+class IARecusado(BaseModel):
+    disciplina_id: int
+    disciplina_nome: str
+    motivo: str
+
+
+class IAGradeSaida(BaseModel):
+    resposta: str
+    proposta: List[IAPropostaSaida]
+    recusados: List[IARecusado]
+
+
+# --------------------------------------------------------------------------
 # AUTH
 # --------------------------------------------------------------------------
 

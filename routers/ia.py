@@ -1,0 +1,83 @@
+import json
+import os
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import ValidationError
+
+import auth
+import db
+import gemini
+import regras
+from schemas import IAGradeEntrada, IAGradeGerada, IAGradeSaida
+
+router = APIRouter(tags=["assistente"])
+escola = [Depends(auth.exige_escola)]
+
+
+@router.post("/ia/grade", response_model=IAGradeSaida, dependencies=escola)
+def sugerir_grade(dados: IAGradeEntrada):
+    if not os.getenv("GEMINI_API_KEY"):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="O assistente não está configurado neste servidor.")
+    semestre = db.semestre_ativo()
+    if semestre is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Não há semestre ativo.")
+    disciplinas = db.consultar(
+        "SELECT id, nome, carga_horaria, professor_id FROM disciplinas WHERE semestre_id = %s ORDER BY id",
+        (semestre["id"],),
+    )
+    professores = db.consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
+    ocupacoes = db.ocupacoes_dos_professores([p["id"] for p in professores])
+    por_professor = {}
+    for professor in professores:
+        professor["ocupacoes"] = ocupacoes[professor["id"]]
+        por_professor[professor["id"]] = professor
+    grades = {d["id"]: db.listar_grade(d["id"]) for d in disciplinas}
+    contexto = {
+        "semestre": {"nome": semestre["nome"], "inicio": str(semestre["inicio"]), "fim": str(semestre["fim"])},
+        "disciplinas": [{**d, "professor": por_professor.get(d["professor_id"]), "grade": grades[d["id"]]}
+                        for d in disciplinas],
+        "professores": professores,
+    }
+    sistema = (
+        "Você é o assistente de grade da escola. Responda em português do Brasil, de forma curta. "
+        "Janela permitida: segunda a sexta (dias 1 a 5), nos blocos fixos "
+        "08:00–09:40, 10:00–11:40, 13:30–15:10, 15:30–17:10. "
+        "Só proponha horários dentro desses blocos. Nunca coloque duas disciplinas no mesmo dia e bloco. "
+        "Nunca use horário ocupado do professor. Não mexa em disciplina que já tem grade, "
+        "a não ser que a escola peça. proposta traz só as disciplinas cuja grade muda, "
+        "cada uma com a lista COMPLETA de horários dela. Se não der para encaixar, explique na resposta. "
+        "Use os ids das disciplinas do semestre ativo. Contexto: "
+        + json.dumps(contexto, ensure_ascii=False)
+    )
+    mensagens = [m.model_dump() for m in dados.mensagens]
+    modelos = None
+    try:
+        for tentativa in range(2):
+            resultado, modelo = gemini.gerar(sistema, mensagens, modelos=modelos)
+            gerada = IAGradeGerada.model_validate(resultado)
+            proposta, recusados = regras.conferir_proposta(
+                [p.model_dump() for p in gerada.proposta], disciplinas, grades, por_professor,
+            )
+            if not recusados or tentativa == 1:
+                break
+            mensagens.append({"papel": "ia", "texto": json.dumps(resultado, ensure_ascii=False)})
+            mensagens.append({"papel": "usuario", "texto": "Corrija a proposta pelos motivos abaixo: "
+                              + json.dumps(recusados, ensure_ascii=False)})
+            modelos = [modelo]
+    except gemini.NaoConfigurado as erro:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(erro)) from None
+    except gemini.LimiteDeUso as erro:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(erro)) from None
+    except gemini.FalhaAssistente as erro:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(erro)) from None
+    except ValidationError:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail="Não consegui falar com o assistente. Tente de novo.") from None
+    por_disciplina = {d["id"]: d for d in disciplinas}
+    for item in proposta:
+        disciplina = por_disciplina[item["disciplina_id"]]
+        item["disciplina_nome"] = disciplina["nome"]
+        professor = por_professor.get(disciplina["professor_id"])
+        item["professor_nome"] = (professor["nome"] if professor["nome"] is not None else professor["email"]) if professor else None
+    return {"resposta": gerada.resposta, "proposta": proposta, "recusados": recusados}

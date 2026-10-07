@@ -9,7 +9,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 RUN useradd --create-home app
-COPY --chown=app:app auth.py db.py main.py regras.py schemas.py seed.py ./
+COPY --chown=app:app auth.py db.py gemini.py main.py regras.py schemas.py seed.py ./
 COPY --chown=app:app routers/ ./routers/
 
 USER app

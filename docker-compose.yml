@@ -29,6 +29,8 @@ services:
       DATABASE_URL: "postgresql://gestao:${POSTGRES_PASSWORD:-gestao}@db:5432/gestao"
       SECRET_KEY: "${SECRET_KEY:?defina SECRET_KEY no arquivo .env}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash,gemini-3.5-flash}"
 
 volumes:
   pgdata:

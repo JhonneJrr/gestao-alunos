@@ -30,6 +30,7 @@ from routers import semestres as rota_semestres
 from routers import agenda as rota_agenda
 from routers import professores as rota_professores
 from routers import portal as rota_portal
+from routers import ia as rota_ia
 from routers.semestres import exigir_semestre_aberto
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
@@ -51,6 +52,7 @@ app.include_router(rota_semestres.router)
 app.include_router(rota_agenda.router)
 app.include_router(rota_professores.router)
 app.include_router(rota_portal.router)
+app.include_router(rota_ia.router)
 
 professor = [Depends(auth.exige_escola)]
 equipe = [Depends(auth.exige_equipe)]

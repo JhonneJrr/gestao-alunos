@@ -30,6 +30,8 @@ Configure as variáveis no ambiente ou em um `.env` local, ignorado pelo Git:
 | `TEST_DATABASE_URL` | URL exclusiva do banco de teste, por exemplo `postgresql://USUARIO:SENHA@localhost:5432/gestao_teste`. |
 | `SEED_SENHA` | Senha dos usuários de demonstração; padrão `escola123`. |
 | `DB_POOL_MAX` | Máximo de conexões abertas com o banco (pool); padrão `10`. |
+| `GEMINI_API_KEY` | Chave secreta do Gemini para habilitar o assistente de grade. Enviada apenas no cabeçalho da chamada ao Gemini. |
+| `GEMINI_MODEL` | Modelos separados por vírgula; padrão `gemini-3.8-flash,gemini-3.5-flash`. Tenta o próximo apenas em 503 ou tempo esgotado (20 segundos por tentativa). |
 
 Com o PostgreSQL disponível e as variáveis configuradas, inicie a API:
 
@@ -149,6 +151,7 @@ disciplinas (com dados restritos a elas) e A somente o próprio `aluno_id`.
 | POST | `/semestres/{semestre_id}/encerrar` | E |
 | GET | `/semestres/{semestre_id}/resumo` | E |
 | GET | `/portal/estado` | E, P, A (estado do portal recortado pelo perfil) |
+| POST | `/ia/grade` | E (assistente de grade; não grava) |
 
 As listas de alunos, disciplinas e avisos aceitam `q`, `pagina` e `tamanho`,
 e retornam `{itens, total, pagina, tamanho}`. A busca de alunos considera nome
@@ -202,6 +205,39 @@ também retornam 409 quando há choque com ocupação ou com outra disciplina do
 mesmo professor no mesmo semestre, sem gravar alterações. Horários que apenas
 encostam são aceitos, assim como disciplinas de professores diferentes no mesmo
 horário. Disciplinas sem professor não passam por essa conferência.
+
+## Assistente de grade (Gemini)
+
+`POST /ia/grade`, só para a escola, recebe
+`{"mensagens": [{"papel": "usuario", "texto": "Organize a grade."}]}`.
+A conversa deve ter de 1 a 30 mensagens, com `papel` igual a `usuario` ou `ia`,
+texto de 1 a 2000 caracteres e a última mensagem do usuário.
+
+A resposta contém `resposta`, `proposta` e `recusados`. Cada proposta traz
+`disciplina_id`, `disciplina_nome`, `professor_nome` e a lista completa de `itens`
+(`dia_semana`, `hora_inicio`, `hora_fim`). Cada recusa traz `disciplina_id`,
+`disciplina_nome` e `motivo`. As duas listas podem ficar vazias.
+O servidor confere os quatro blocos de segunda a sexta (08:00–09:40,
+10:00–11:40, 13:30–15:10 e 15:30–17:10), as ocupações e choques com qualquer
+outra disciplina do semestre. Quando há recusas, pede uma correção ao mesmo
+modelo, uma única vez, e devolve a segunda resposta conferida.
+Nenhum dado de aluno é enviado; a conversa e a grade não são gravadas.
+Para aplicar, use o `PUT /disciplinas/{disciplina_id}/grade` existente.
+
+| Código | `detail` |
+| --- | --- |
+| 401 | `Não autenticado` (sem token) |
+| 403 | `Sem permissão` (professor ou aluno) |
+| 422 | Erros de validação da entrada |
+| 503 | `O assistente não está configurado neste servidor.` |
+| 429 | `O assistente atingiu o limite de uso. Tente de novo em alguns minutos.` |
+| 502 | `Não consegui falar com o assistente. Tente de novo.` (rede, tempo esgotado, outro status ou JSON inválido) |
+| 409 | `Não há semestre ativo.` |
+
+Configure `GEMINI_API_KEY` e, se necessário, `GEMINI_MODEL` no ambiente ou no
+`.env` local. O Compose repassa as duas variáveis à API. Na Render, preencha
+`GEMINI_API_KEY` manualmente (`sync: false`); `GEMINI_MODEL` já tem o padrão
+no blueprint. Sem chave, o endpoint retorna 503.
 
 ## Rodando com Docker
 
