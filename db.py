@@ -555,6 +555,7 @@ def salvar_grade(disciplina_id, itens):
         cursor.execute(
             """
             DELETE FROM aulas WHERE disciplina_id = %s AND origem = 'grade' AND data >= %s
+            AND status = 'agendada' AND remarcada_de IS NULL
             AND NOT EXISTS (SELECT 1 FROM presencas WHERE aula_id = aulas.id)
             """,
             (disciplina_id, hoje),
@@ -567,10 +568,13 @@ def salvar_grade(disciplina_id, itens):
                     cursor.execute(
                         """
                         INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
-                        VALUES (%s, %s, %s, %s, 'grade')
+                        SELECT %s, %s, %s, %s, 'grade'
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM aulas WHERE disciplina_id = %s AND remarcada_de = %s
+                        )
                         ON CONFLICT (disciplina_id, data) DO NOTHING
                         """,
-                        (disciplina_id, dia, item["hora_inicio"], item["hora_fim"]),
+                        (disciplina_id, dia, item["hora_inicio"], item["hora_fim"], disciplina_id, dia),
                     )
                     aulas_geradas += cursor.rowcount
             dia += timedelta(days=1)
@@ -1520,10 +1524,12 @@ def listar_eventos(usuario, de=None, ate=None):
         valores.append(usuario["id"])
     elif usuario["perfil"] == "aluno":
         condicoes.append("""(e.todas_turmas OR EXISTS (
+            SELECT 1 FROM eventos_turmas et JOIN alunos al ON al.turma_id = et.turma_id
+            WHERE et.evento_id = e.id AND al.id = %s) OR EXISTS (
             SELECT 1 FROM eventos_turmas et JOIN disciplinas d ON d.turma_id = et.turma_id
             JOIN matriculas m ON m.disciplina_id = d.id
             WHERE et.evento_id = e.id AND m.aluno_id = %s))""")
-        valores.append(usuario["aluno_id"])
+        valores.extend([usuario["aluno_id"], usuario["aluno_id"]])
     if de is not None:
         condicoes.append("COALESCE(e.fim, e.data) >= %s")
         valores.append(de)
@@ -1625,7 +1631,7 @@ def listar_pedidos(usuario):
     # Escola vê todos; professor, os seus; aluno, só os aprovados das disciplinas dele (sem motivo nem resposta).
     condicao, valores = "", ()
     if usuario["perfil"] == "professor":
-        condicao, valores = "WHERE p.professor_id = %s", (usuario["id"],)
+        condicao, valores = "WHERE p.professor_id = %s AND d.professor_id = %s", (usuario["id"], usuario["id"])
     elif usuario["perfil"] == "aluno":
         condicao = """WHERE p.status = 'aprovada' AND EXISTS (
             SELECT 1 FROM matriculas m WHERE m.disciplina_id = p.disciplina_id AND m.aluno_id = %s)"""
@@ -1677,6 +1683,9 @@ def aprovar_pedido(pedido_id, status_atual, aceitar_sugestao=False):
             data, inicio, fim, sala_id = pedido["sug_data"], pedido["sug_hora_inicio"], pedido["sug_hora_fim"], pedido["sug_sala_id"]
         else:
             data, inicio, fim, sala_id = pedido["data"], pedido["hora_inicio"], pedido["hora_fim"], pedido["sala_id"]
+        if sala_id is None:
+            cursor.execute("SELECT sala_id FROM disciplinas WHERE id = %s", (pedido["disciplina_id"],))
+            sala_id = cursor.fetchone()["sala_id"]
         cursor.execute(
             """INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
                VALUES (%s, %s, %s, %s, 'extra') RETURNING id""",
@@ -1740,6 +1749,32 @@ def aulas_do_dia_no_semestre(data, semestre_id):
         ORDER BY a.id
         """,
         (data, semestre_id),
+    )
+
+
+def aulas_futuras_do_semestre(semestre_id, disciplina_id=None, professor_id=None):
+    # Sem semestre_id, confere todas as aulas futuras do professor; sala_id e a sala efetiva.
+    return consultar(
+        """
+        SELECT a.id, a.disciplina_id, a.data,
+               EXTRACT(ISODOW FROM a.data)::int AS dia_semana,
+               to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(a.hora_fim, 'HH24:MI') AS hora_fim,
+               d.nome AS disciplina_nome, d.professor_id, d.turma_id, t.nome AS turma_nome,
+               p.sala_id AS sala_pedido_id, g.sala_id AS sala_grade_id,
+               COALESCE(p.sala_id, g.sala_id, d.sala_id) AS sala_id, sa.nome AS sala_nome
+        FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
+        LEFT JOIN turmas t ON t.id = d.turma_id
+        LEFT JOIN pedidos_aula p ON p.aula_id = a.id
+        LEFT JOIN grade g ON g.disciplina_id = a.disciplina_id
+             AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
+        LEFT JOIN salas sa ON sa.id = COALESCE(p.sala_id, g.sala_id, d.sala_id)
+        WHERE (%s IS NULL OR d.semestre_id = %s) AND a.data >= %s AND a.status = 'agendada'
+          AND (%s IS NULL OR d.id = %s)
+          AND (%s IS NULL OR d.professor_id = %s)
+        ORDER BY a.data, a.id
+        """,
+        (semestre_id, semestre_id, date.today(), disciplina_id, disciplina_id, professor_id, professor_id),
     )
 
 

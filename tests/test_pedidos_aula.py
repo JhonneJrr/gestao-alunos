@@ -123,6 +123,8 @@ def test_pedido_com_forma_invalida_da_422_do_schema(cliente, mundo, campos):
 
 def test_pedido_fora_do_semestre_da_409(cliente, mundo, semestre):
     m = mundo
+    semestre["inicio"] = SEGUNDA
+    db.executar("UPDATE semestres SET inicio = %s WHERE id = %s", (SEGUNDA, semestre["id"]))
     intervalo = f"{semestre['inicio']:%d/%m} a {semestre['fim']:%d/%m}"
     for dia in (semestre["fim"] + timedelta(days=1), semestre["inicio"] - timedelta(days=1)):
         resposta = pedir(cliente, m["a"], m["da"], dia)
@@ -523,7 +525,7 @@ def test_remarcar_aula_confere_semestre_feriado_janela_e_ocupacao(cliente, mundo
     intervalo = f"{semestre['inicio']:%d/%m} a {semestre['fim']:%d/%m}"
     casos = [
         ({"data": fora.isoformat()}, f"Fora do semestre ({intervalo})."),
-        ({"hora_fim": "17:20"}, "Fora da janela da escola (08:00 às 17:10)."),
+        ({"hora_inicio": "08:00", "hora_fim": "17:20"}, "Fora da janela da escola (08:00 às 17:10)."),
         ({"hora_inicio": "09:40", "hora_fim": "09:00"}, "O fim precisa ser depois do início."),
         ({"data": SABADO.isoformat()}, "Escolha um dia de segunda a sexta."),
     ]
@@ -557,10 +559,10 @@ def test_remarcar_ignora_a_propria_aula_e_nao_confere_sem_mudanca_de_data_ou_hor
     feriado("Recesso", SEGUNDA)
     cancelada = cliente.patch(caminho, json={"status": "cancelada"}, headers=m["a"])
     assert cancelada.status_code == 200 and cancelada.json()["status"] == "cancelada"
-    igual = cliente.patch(caminho, json={"data": SEGUNDA.isoformat(), "hora_inicio": "08:30"}, headers=m["a"])
+    igual = cliente.patch(caminho, json={"data": SEGUNDA.isoformat(), "hora_inicio": "08:30", "hora_fim": "09:30"}, headers=m["a"])
     assert igual.status_code == 200
     # mudando de fato, a conferencia roda
-    mudou = cliente.patch(caminho, json={"hora_inicio": "08:00"}, headers=m["a"])
+    mudou = cliente.patch(caminho, json={"hora_inicio": "08:00", "hora_fim": "09:30"}, headers=m["a"])
     assert mudou.status_code == 409 and mudou.json() == {"detail": "Dia sem aula: Recesso."}
 
 

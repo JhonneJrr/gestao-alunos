@@ -161,7 +161,7 @@ def test_assistente_proposta_nomes_contexto_sem_alunos_e_sem_gravar(
     assert db.listar_ocupacoes(professor_a["usuario"]["id"]) == [ocupacao]
 
 
-def test_assistente_contexto_professor_sem_nome_preserva_saida(cliente, escola, professor_a, monkeypatch):
+def test_assistente_contexto_e_saida_normalizam_professor_sem_nome(cliente, escola, professor_a, monkeypatch):
     professor_id = professor_a["usuario"]["id"]
     disciplina_id = professor_a["disciplina"]["id"]
     db.executar("UPDATE usuarios SET nome = NULL WHERE id = %s", (professor_id,))
@@ -170,7 +170,7 @@ def test_assistente_contexto_professor_sem_nome_preserva_saida(cliente, escola, 
     chamadas = simular_proposta(monkeypatch, [{"disciplina_id": disciplina_id, "itens": [horario()]}])
     resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
     assert resposta.status_code == 200
-    assert resposta.json()["proposta"][0]["professor_nome"] == professor_a["usuario"]["email"]
+    assert resposta.json()["proposta"][0]["professor_nome"] == f"Professor {professor_id}"
     sistema = chamadas[0][0]
     assert professor_a["usuario"]["email"] not in sistema
     contexto = json.loads(sistema.split("Contexto: ", 1)[1])

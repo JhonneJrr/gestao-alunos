@@ -34,6 +34,7 @@ from routers import turmas_salas as rota_turmas_salas
 from routers import eventos as rota_eventos
 from routers import pedidos as rota_pedidos
 from routers.semestres import choque_da_grade, exigir_semestre_aberto
+from routers.pedidos import conferir_data
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, AlunoAtualizacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
 app = FastAPI(title="Gestão de Alunos")
@@ -219,7 +220,7 @@ def alunos_da_disciplina(disciplina_id: int, usuario=Depends(auth.exige_equipe))
 
 @app.patch("/disciplinas/{disciplina_id}", response_model=DisciplinaSaida, dependencies=professor)
 def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
-    exigir_semestre_aberto(disciplina_id)
+    semestre = exigir_semestre_aberto(disciplina_id)
     validar_turma_e_sala(disciplina.turma_id, disciplina.sala_id)
     if disciplina.professor_id is not None:
         validar_professor(disciplina.professor_id)
@@ -230,6 +231,13 @@ def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
         choque = choque_da_grade(novos, db.listar_grade(disciplina_id))
         if choque is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
+        for aula in db.aulas_futuras_do_semestre(semestre["id"], disciplina_id=disciplina_id):
+            sala_id = aula["sala_pedido_id"] if aula["sala_pedido_id"] is not None else aula["sala_grade_id"]
+            if sala_id is None or novos["sala_id"] != atual["sala_id"]:
+                sala_id = novos["sala_id"]
+            choque = conferir_data(novos, aula["data"], aula["hora_inicio"], aula["hora_fim"], sala_id, semestre, aula["id"])
+            if choque is not None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
     try:
         return db.atualizar_disciplina(disciplina_id, **campos)
     except UniqueViolation:

@@ -43,8 +43,10 @@ def agenda_do_mes(mes: str = Query(pattern=r"^[0-9]{4}-(?:0[1-9]|1[0-2])$"), usu
 def criar_aula(disciplina_id: int, dados: AulaEntrada, usuario=Depends(auth.exige_equipe)):
     auth.exigir_professor_da_disciplina(disciplina_id, usuario)
     semestre = exigir_semestre_aberto(disciplina_id)
-    if not semestre["inicio"] <= dados.data <= semestre["fim"]:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Data fora do semestre")
+    disciplina = db.buscar_disciplina(disciplina_id)
+    mensagem = conferir_data(disciplina, dados.data, dados.hora_inicio, dados.hora_fim, disciplina["sala_id"], semestre)
+    if mensagem is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=mensagem)
     try:
         return db.inserir_aula(disciplina_id, dados.data, dados.hora_inicio, dados.hora_fim)
     except UniqueViolation:
@@ -63,10 +65,10 @@ def atualizar_aula(aula_id: int, dados: AulaAtualizacao, usuario=Depends(auth.ex
         if db.presencas_do_dia(aula["disciplina_id"], aula["data"]):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aula já tem presenças")
     atuais = {c: aula[c].strftime("%H:%M") if aula[c] is not None else None for c in ("hora_inicio", "hora_fim")}
-    if ("data" in campos and campos["data"] != aula["data"]) or any(
+    if (campos.get("status") == "agendada" and aula["status"] == "cancelada") or ("data" in campos and campos["data"] != aula["data"]) or any(
         c in campos and campos[c] != atuais[c] for c in atuais
     ):
-        # Data ou horário mudaram: mesma conferência dos pedidos de aula extra, ignorando esta aula.
+        # Remarcacao ou reativacao: mesma conferencia dos pedidos, ignorando esta aula.
         novos = {c: campos[c] if c in campos else atuais[c] for c in atuais}
         mensagem = conferir_data(
             db.buscar_disciplina(aula["disciplina_id"]), campos.get("data", aula["data"]),

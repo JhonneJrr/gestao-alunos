@@ -1,6 +1,7 @@
 """REGRAS PURAS (sem banco, sem HTTP): contas de media, frequencia e situacao."""
 
 from datetime import date
+import re
 
 
 def media_ponderada(pares):
@@ -128,7 +129,7 @@ def choque_grade(grade, ocupacoes, outras_grades, professor, disciplina=None):
     # disciplina: dona da grade (turma_id, sala_id); sem ela só professor e ocupação são conferidos.
     nome = None
     if professor is not None:
-        nome = professor["nome"] if professor["nome"] is not None else professor["email"]
+        nome = professor["nome"] if professor["nome"] is not None else f"Professor {professor['id']}"
         for item in grade:
             for ocupado in ocupacoes:
                 if item["dia_semana"] == ocupado["dia_semana"] and se_sobrepoem(item, ocupado):
@@ -162,7 +163,7 @@ def _motivo_com_outra_disciplina(itens, horarios, disciplina, outra, professor, 
     # porque o assistente não coloca duas disciplinas no mesmo dia e bloco.
     nome = None
     if professor is not None:
-        nome = professor["nome"] if professor["nome"] is not None else professor["email"]
+        nome = professor["nome"] if professor["nome"] is not None else f"Professor {professor['id']}"
     for outro in horarios:
         for item in itens:
             if item["dia_semana"] != outro["dia_semana"] or not se_sobrepoem(item, outro):
@@ -261,22 +262,26 @@ def conferir_proposta(proposta, disciplinas, grades, professores, salas=None):
         ids_recusados.update(novos_recusados)
 
 
-ANO_LETIVO_INICIO = date(2026, 1, 1)
-ANO_LETIVO_FIM = date(2026, 12, 31)
+def sem_emails(texto):
+    return re.sub(r"[\w.+%-]+@[\w.-]+", "[e-mail omitido]", texto)
 
 
-def validar_evento(evento):
+def validar_evento(evento, semestre=None):
     # evento já traz o conjunto completo: titulo, data, fim, hora_inicio, hora_fim, todas_turmas, turma_ids.
     # Devolve o texto do primeiro problema ou None.
     if not evento["titulo"].strip():
         return "Dê um título ao evento."
-    if not ANO_LETIVO_INICIO <= evento["data"] <= ANO_LETIVO_FIM:
-        return "A data precisa estar no ano letivo de 2026."
+    ano_inicio = semestre["inicio"].year if semestre is not None else date.today().year
+    ano_fim = semestre["fim"].year if semestre is not None else ano_inicio
+    inicio, fim = date(ano_inicio, 1, 1), date(ano_fim, 12, 31)
+    anos = str(ano_inicio) if ano_inicio == ano_fim else f"{ano_inicio} a {ano_fim}"
+    if not inicio <= evento["data"] <= fim:
+        return f"A data precisa estar no ano letivo de {anos}."
     if evento["fim"] is not None:
         if evento["fim"] < evento["data"]:
             return "O fim precisa ser no mesmo dia ou depois do início."
-        if evento["fim"] > ANO_LETIVO_FIM:
-            return "A data precisa estar no ano letivo de 2026."
+        if evento["fim"] > fim:
+            return f"A data precisa estar no ano letivo de {anos}."
     if (evento["hora_inicio"] is None) != (evento["hora_fim"] is None):
         return "Preencha os dois horários ou deixe os dois em branco."
     if evento["hora_inicio"] is not None and evento["hora_fim"] <= evento["hora_inicio"]:
@@ -298,6 +303,8 @@ def conferir_data_extra(data, hora_inicio, hora_fim, disciplina, sala_id, profes
     for feriado in feriados:
         if feriado["data"] <= data <= (feriado["fim"] or feriado["data"]):
             return f"Dia sem aula: {feriado['titulo']}."
+    if hora_inicio is None and hora_fim is None and data.isoweekday() not in range(1, 6):
+        return "Escolha um dia de segunda a sexta."
     outras_aulas = [a for a in aulas_do_dia if a["id"] != ignorar_aula_id]
     if hora_inicio is not None and hora_fim is not None:
         motivo = fora_do_padrao(data.isoweekday(), hora_inicio, hora_fim)
@@ -310,7 +317,7 @@ def conferir_data_extra(data, hora_inicio, hora_fim, disciplina, sala_id, profes
                 return motivo
         nome = None
         if professor is not None:
-            nome = professor["nome"] if professor["nome"] is not None else professor["email"]
+            nome = professor["nome"] if professor["nome"] is not None else f"Professor {professor['id']}"
         quando_dia = f"{DIAS[data.weekday()]} {data:%d/%m}"
         for aula in outras_aulas:
             if aula["status"] == "cancelada" or aula["hora_inicio"] is None or aula["hora_fim"] is None:

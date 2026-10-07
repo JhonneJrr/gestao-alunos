@@ -19,7 +19,7 @@ def conferir_evento(evento):
         evento["fim"] = None
     if evento["todas_turmas"]:
         evento["turma_ids"] = []
-    mensagem = regras.validar_evento(evento)
+    mensagem = regras.validar_evento(evento, db.semestre_ativo())
     if mensagem is None and not evento["todas_turmas"] and not db.turmas_existem(evento["turma_ids"]):
         mensagem = "turma_ids com turma inexistente"
     if mensagem is None and evento["disciplina_id"] is not None and not db.disciplina_existe(evento["disciplina_id"]):

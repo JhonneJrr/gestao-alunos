@@ -1,6 +1,15 @@
+from datetime import date
+
 import pytest
 
 import db
+
+
+@pytest.fixture(autouse=True)
+def ano_letivo_de_2026(semestre):
+    # Estes cenarios usam datas literais de 2026, inclusive os limites do ano.
+    db.executar("UPDATE semestres SET inicio = %s, fim = %s WHERE id = %s",
+                (date(2026, 2, 1), date(2026, 11, 30), semestre["id"]))
 
 
 def evento(**campos):

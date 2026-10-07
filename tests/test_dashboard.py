@@ -13,6 +13,7 @@ def _montar(cliente, prof):
     cliente.put(f"/avaliacoes/{av['id']}/notas/{ana['id']}", json={"valor": 10}, headers=prof)
     cliente.put(f"/avaliacoes/{av['id']}/notas/{bia['id']}", json={"valor": 4}, headers=prof)
     for data, presentes in (("2026-10-01", (ana, bia)), ("2026-10-02", (ana,))):
+        db.inserir_aula(d["id"], data)
         itens = [{"aluno_id": a["id"], "presente": a in presentes} for a in (ana, bia)]
         cliente.put(f"/disciplinas/{d['id']}/chamada", json={"data": data, "presencas": itens}, headers=prof)
     return ana, bia, cai

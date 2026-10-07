@@ -20,8 +20,9 @@ def _chamada(cliente, prof, d, data, presencas):
     return cliente.put(f"/disciplinas/{d['id']}/chamada", json={"data": data, "presencas": presencas}, headers=prof)
 
 
-def test_chamada_cria_aula_e_repetir_atualiza_sem_duplicar(cliente, prof):
+def test_chamada_em_aula_existente_e_repetir_atualiza_sem_duplicar(cliente, prof):
     d, ana, bia = _cenario()
+    db.inserir_aula(d["id"], "2026-10-01")
     assert _chamada(cliente, prof, d, "2026-10-01", [
         {"aluno_id": ana["id"], "presente": True}, {"aluno_id": bia["id"], "presente": False}]).status_code == 204
     assert _chamada(cliente, prof, d, "2026-10-01", [{"aluno_id": bia["id"], "presente": True}]).status_code == 204
@@ -32,16 +33,21 @@ def test_chamada_cria_aula_e_repetir_atualiza_sem_duplicar(cliente, prof):
     assert cliente.get(f"/disciplinas/{d['id']}/chamada?data=2026-10-02", headers=prof).json() == []
 
 
-def test_aluno_inexistente_na_chamada_404_e_nada_gravado(cliente, prof):
+def test_aluno_inexistente_na_chamada_409_e_nada_gravado(cliente, prof):
     d, ana, _ = _cenario()
-    r = _chamada(cliente, prof, d, "2026-10-01", [{"aluno_id": ana["id"], "presente": True}, {"aluno_id": 999, "presente": True}])
-    assert r.status_code == 404
-    assert cliente.get(f"/disciplinas/{d['id']}/aulas", headers=prof).json() == []
+    aula = db.inserir_aula(d["id"], "2026-10-01")
     assert _chamada(cliente, prof, d, "2026-10-01", [{"aluno_id": ana["id"], "presente": True}]).status_code == 204
+    r = _chamada(cliente, prof, d, "2026-10-01", [{"aluno_id": ana["id"], "presente": True}, {"aluno_id": 999, "presente": True}])
+    assert r.status_code == 409 and r.json() == {"detail": "O aluno 999 não está matriculado nessa disciplina."}
+    assert cliente.get(f"/disciplinas/{d['id']}/aulas", headers=prof).json() == [{
+        "id": aula["id"], "disciplina_id": d["id"], "data": "2026-10-01",
+    }]
+    assert db.presencas_do_dia(d["id"], "2026-10-01") == [{"aluno_id": ana["id"], "presente": True}]
 
 
 def test_disciplina_inexistente_404(cliente, prof):
     d, _, _ = _cenario()
+    db.inserir_aula(d["id"], "2026-10-01")
     assert cliente.put("/disciplinas/999/chamada", json={"data": "2026-10-01", "presencas": []}, headers=prof).status_code == 404
     assert _chamada(cliente, prof, d, "2026-10-01", []).status_code == 204
     assert cliente.get("/disciplinas/999/aulas", headers=prof).status_code == 404
@@ -54,6 +60,8 @@ def test_frequencia_da_turma_e_do_aluno(cliente, prof):
     d, ana, bia = _cenario()
     turma = cliente.get(f"/disciplinas/{d['id']}/frequencia", headers=prof).json()
     assert [a["percentual"] for a in turma] == [None, None]  # sem aulas
+    for data in ("2026-10-01", "2026-10-02"):
+        db.inserir_aula(d["id"], data)
     _chamada(cliente, prof, d, "2026-10-01", [{"aluno_id": ana["id"], "presente": True}, {"aluno_id": bia["id"], "presente": True}])
     _chamada(cliente, prof, d, "2026-10-02", [{"aluno_id": ana["id"], "presente": True}, {"aluno_id": bia["id"], "presente": False}])
     turma = {a["nome"]: a["percentual"] for a in cliente.get(f"/disciplinas/{d['id']}/frequencia", headers=prof).json()}
@@ -116,6 +124,7 @@ def test_frequencia_ignora_aulas_sem_chamada_e_canceladas(cliente, prof, semestr
 
 def test_ausencia_sem_registro_conta_como_falta(cliente, prof):
     d, ana, bia = _cenario()
+    db.inserir_aula(d["id"], "2026-10-01")
     _chamada(cliente, prof, d, "2026-10-01", [{"aluno_id": ana["id"], "presente": True}])  # Bia nao entrou na chamada
     turma = {a["nome"]: a["percentual"] for a in cliente.get(f"/disciplinas/{d['id']}/frequencia", headers=prof).json()}
     assert turma == {"Ana": 100, "Bia": 0}
@@ -128,4 +137,5 @@ def test_permissoes_da_frequencia(cliente, prof, criar_aluno_logado):
     assert cliente.get(f"/alunos/{ana['id']}/frequencia", headers=headers_ana).status_code == 200
     assert cliente.get(f"/alunos/{bia['id']}/frequencia", headers=headers_ana).status_code == 403
     assert _chamada(cliente, headers_ana, d, "2026-10-01", []).status_code == 403
+    db.inserir_aula(d["id"], "2026-10-01")
     assert _chamada(cliente, prof, d, "2026-10-01", []).status_code == 204

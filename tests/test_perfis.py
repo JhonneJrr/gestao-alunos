@@ -463,6 +463,8 @@ def test_semestre_atual_aberto_a_todos_os_autenticados(cliente, escola, professo
 def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, professor_b, criar_aluno_logado, metodo, rota, dados, codigo):
     aluno, headers_aluno = criar_aluno_logado()
     hoje = date.today()
+    while hoje.weekday() > 4 or (hoje + timedelta(days=1)).weekday() > 4:
+        hoje += timedelta(days=1)
     recursos = []
     for professor in (professor_a, professor_b):
         disciplina_id = professor["disciplina"]["id"]

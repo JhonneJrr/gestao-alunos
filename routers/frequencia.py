@@ -26,10 +26,22 @@ def _exige_disciplina(disciplina_id):
 @router.put("/disciplinas/{disciplina_id}/chamada", status_code=status.HTTP_204_NO_CONTENT, dependencies=professor)
 def registrar_chamada(disciplina_id: int, dados: ChamadaEntrada, usuario=Depends(auth.exige_equipe)):
     auth.exigir_professor_da_disciplina(disciplina_id, usuario)
-    exigir_semestre_aberto(disciplina_id)
+    semestre = exigir_semestre_aberto(disciplina_id)
+    if not semestre["inicio"] <= dados.data <= semestre["fim"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Fora do semestre ({semestre['inicio']:%d/%m} a {semestre['fim']:%d/%m}).")
     aula = db.buscar_aula_do_dia(disciplina_id, dados.data)
     if aula is not None and aula["status"] == "cancelada":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aula cancelada")
+    if aula is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Não há aula prevista nessa data.")
+    feriados = db.feriados_do_dia(dados.data)
+    if feriados:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Dia sem aula: {feriados[0]['titulo']}.")
+    for presenca in dados.presencas:
+        if not db.aluno_matriculado(presenca.aluno_id, disciplina_id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"O aluno {presenca.aluno_id} não está matriculado nessa disciplina.")
     try:
         db.registrar_chamada(disciplina_id, dados.data, [p.model_dump() for p in dados.presencas])
     except ForeignKeyViolation:

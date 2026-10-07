@@ -253,13 +253,6 @@ class GradeItem(BaseModel):
 class GradeEntrada(BaseModel):
     itens: List[GradeItem]
 
-    @model_validator(mode="after")
-    def validar_duplicados(self):
-        chaves = [(item.dia_semana, item.hora_inicio) for item in self.itens]
-        if len(chaves) != len(set(chaves)):
-            raise ValueError("Itens duplicados na grade")
-        return self
-
 
 class GradeSaida(GradeEntrada):
     aulas_geradas: int
@@ -553,6 +546,14 @@ class AulaEntrada(BaseModel):
     hora_inicio: Optional[str] = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     hora_fim: Optional[str] = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
+    @model_validator(mode="after")
+    def validar_horarios(self):
+        if (self.hora_inicio is None) != (self.hora_fim is None):
+            raise ValueError("Preencha os dois horários ou deixe os dois em branco.")
+        if self.hora_inicio is not None and self.hora_fim <= self.hora_inicio:
+            raise ValueError("O fim precisa ser depois do início.")
+        return self
+
 
 class AulaAtualizacao(BaseModel):
     status: Optional[Literal["agendada", "cancelada"]] = None
@@ -568,6 +569,8 @@ class AulaAtualizacao(BaseModel):
         for campo in ("status", "data"):
             if campo in campos and campos[campo] is None:
                 raise ValueError(f"{campo} não pode ser nulo")
+        if ("hora_inicio" in campos) != ("hora_fim" in campos) or (self.hora_inicio is None) != (self.hora_fim is None):
+            raise ValueError("Preencha os dois horários ou deixe os dois em branco.")
         return self
 
 

@@ -17,6 +17,8 @@ def exigir_semestre_aberto(disciplina_id):
     if disciplina is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Disciplina não encontrada")
     semestre = db.buscar_semestre(disciplina["semestre_id"])
+    if semestre is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A disciplina não tem semestre.")
     if semestre["encerrado_em"] is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Semestre encerrado")
     return semestre
@@ -27,7 +29,25 @@ def choque_da_grade(disciplina, itens):
     professor = db.buscar_usuario(disciplina["professor_id"]) if disciplina["professor_id"] is not None else None
     ocupacoes = db.listar_ocupacoes(professor["id"]) if professor is not None else []
     outras = db.grades_do_semestre(disciplina["semestre_id"], disciplina["id"])
-    return regras.choque_grade(itens, ocupacoes, outras, professor, disciplina)
+    choque = regras.choque_grade(itens, ocupacoes, outras, professor, disciplina)
+    if choque is not None:
+        return choque
+    semestre = db.buscar_semestre(disciplina["semestre_id"])
+    protegidas = set()
+    for aula in db.aulas_das_disciplinas([disciplina["id"]]):
+        if aula["origem"] == "extra" or aula["status"] == "cancelada" or aula["remarcada_de"] is not None or aula["chamada_feita"]:
+            protegidas.add(aula["data"])
+            if aula["remarcada_de"] is not None:
+                protegidas.add(aula["remarcada_de"])
+    for aula in db.aulas_futuras_do_semestre(disciplina["semestre_id"]):
+        if (aula["disciplina_id"] == disciplina["id"] or aula["hora_inicio"] is None
+                or aula["hora_fim"] is None or aula["data"] in protegidas
+                or not semestre["inicio"] <= aula["data"] <= semestre["fim"]):
+            continue
+        choque = regras.choque_grade(itens, [], [aula], professor, disciplina)
+        if choque is not None:
+            return choque
+    return None
 
 
 @router.post(
@@ -95,6 +115,10 @@ def salvar_grade(disciplina_id: int, dados: GradeEntrada):
     exigir_semestre_aberto(disciplina_id)
     disciplina = db.buscar_disciplina(disciplina_id)
     itens = [item.model_dump() for item in dados.itens]
+    dias = [item["dia_semana"] for item in itens]
+    if len(dias) != len(set(dias)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Uma disciplina só pode ter uma aula por dia na grade.")
     for sala_id in {item["sala_id"] for item in itens if item["sala_id"] is not None}:
         if not db.sala_existe(sala_id):
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="sala_id não encontrada")

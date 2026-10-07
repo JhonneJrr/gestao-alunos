@@ -33,11 +33,12 @@ def sugerir_grade(dados: IAGradeEntrada):
     )
     turmas = db.listar_turmas()
     salas = db.listar_salas()
-    professores = db.consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
+    professores = db.consultar("SELECT id, nome FROM usuarios WHERE perfil = 'professor' ORDER BY id")
     ocupacoes = db.ocupacoes_dos_professores([p["id"] for p in professores])
     por_professor = {}
     professores_contexto = []
     for professor in professores:
+        professor["nome"] = regras.sem_emails(professor["nome"] if professor["nome"] is not None else f"Professor {professor['id']}")
         professor["ocupacoes"] = ocupacoes[professor["id"]]
         por_professor[professor["id"]] = professor
         professores_contexto.append({
@@ -71,7 +72,8 @@ def sugerir_grade(dados: IAGradeEntrada):
         "Use os ids das disciplinas do semestre ativo. Contexto: "
         + json.dumps(contexto, ensure_ascii=False)
     )
-    mensagens = [m.model_dump() for m in dados.mensagens]
+    sistema = regras.sem_emails(sistema)
+    mensagens = [{"papel": m.papel, "texto": regras.sem_emails(m.texto)} for m in dados.mensagens]
     modelos = None
     try:
         for tentativa in range(2):
@@ -81,11 +83,13 @@ def sugerir_grade(dados: IAGradeEntrada):
                 [p.model_dump() for p in gerada.proposta], disciplinas, grades, por_professor,
                 {s["id"]: s["nome"] for s in salas},
             )
+            for recusado in recusados:
+                recusado["motivo"] = regras.sem_emails(recusado["motivo"])
             if not recusados or tentativa == 1:
                 break
-            mensagens.append({"papel": "ia", "texto": json.dumps(resultado, ensure_ascii=False)})
+            mensagens.append({"papel": "ia", "texto": regras.sem_emails(json.dumps(resultado, ensure_ascii=False))})
             mensagens.append({"papel": "usuario", "texto": "Corrija a proposta pelos motivos abaixo: "
-                              + json.dumps(recusados, ensure_ascii=False)})
+                              + regras.sem_emails(json.dumps(recusados, ensure_ascii=False))})
             modelos = [modelo]
     except gemini.NaoConfigurado as erro:
         if tentativa == 0:
@@ -105,5 +109,5 @@ def sugerir_grade(dados: IAGradeEntrada):
         disciplina = por_disciplina[item["disciplina_id"]]
         item["disciplina_nome"] = disciplina["nome"]
         professor = por_professor.get(disciplina["professor_id"])
-        item["professor_nome"] = (professor["nome"] if professor["nome"] is not None else professor["email"]) if professor else None
+        item["professor_nome"] = professor["nome"] if professor else None
     return {"resposta": gerada.resposta, "proposta": proposta, "recusados": recusados}

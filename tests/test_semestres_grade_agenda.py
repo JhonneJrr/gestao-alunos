@@ -156,7 +156,7 @@ def test_criar_tabelas_duas_vezes_preserva_semestre(semestre):
 
 def test_remarcada_de_preserva_primeira_data_e_agenda(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
-    hoje = date.today()
+    hoje = dia_util(date.today())
     criada = cliente.post(
         f"/disciplinas/{disciplina['id']}/aulas", json={"data": hoje.isoformat()}, headers=prof,
     )
@@ -167,7 +167,7 @@ def test_remarcada_de_preserva_primeira_data_e_agenda(cliente, prof):
     igual = cliente.patch(caminho, json={"data": hoje.isoformat()}, headers=prof)
     assert igual.status_code == 200 and igual.json()["remarcada_de"] is None
     for dias in (1, 2):
-        nova_data = (hoje + timedelta(days=dias)).isoformat()
+        nova_data = dia_util(hoje + timedelta(days=dias)).isoformat()
         resposta = cliente.patch(caminho, json={"data": nova_data}, headers=prof)
         assert resposta.status_code == 200
         assert resposta.json()["data"] == nova_data
@@ -640,7 +640,6 @@ def test_grade_ignora_data_com_aula_extra_e_gera_uma_aula_por_dia(cliente, prof,
     )
     itens = [
         {"dia_semana": hoje.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None},
-        {"dia_semana": hoje.isoweekday(), "hora_inicio": "10:00", "hora_fim": "11:00", "sala_id": None},
     ]
     resposta = cliente.put(f"/disciplinas/{disciplina['id']}/grade", json={"itens": itens}, headers=prof)
     assert resposta.status_code == 200
@@ -690,8 +689,9 @@ def test_grade_api_rejeita_itens_duplicados_pelo_dia_e_inicio(cliente, prof, fim
     primeiro = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
     segundo = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": fim, "sala_id": None}
     resposta = cliente.put(caminho, json={"itens": [primeiro, segundo]}, headers=prof)
-    assert resposta.status_code == 422
-    segundo["hora_inicio"] = "08:30"
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Uma disciplina só pode ter uma aula por dia na grade."}
+    segundo["dia_semana"] = 2
     resposta = cliente.put(caminho, json={"itens": [primeiro, segundo]}, headers=prof)
     assert resposta.status_code == 200
     assert resposta.json()["itens"] == [primeiro, segundo]
@@ -882,7 +882,7 @@ def test_agenda_mes_invalido_da_422_e_valido_da_200(cliente, prof, mes):
 @pytest.mark.parametrize("horarios", [{}, {"hora_inicio": "08:00", "hora_fim": "09:00"}])
 def test_criar_aula_extra_dentro_do_semestre(cliente, prof, horarios):
     disciplina = db.inserir_disciplina("Python", 40)
-    hoje = date.today()
+    hoje = dia_util(date.today())
     dados = {"data": hoje.isoformat(), **horarios}
     resposta = cliente.post(f"/disciplinas/{disciplina['id']}/aulas", json=dados, headers=prof)
     assert resposta.status_code == 201
@@ -902,14 +902,16 @@ def test_criar_aula_extra_dentro_do_semestre(cliente, prof, horarios):
 
 
 @pytest.mark.parametrize("limite, dias", [("inicio", -1), ("fim", 1)])
-def test_extra_fora_do_semestre_da_422_e_no_limite_cria(cliente, prof, semestre, limite, dias):
+def test_extra_fora_do_semestre_da_409_e_no_limite_cria(cliente, prof, semestre, limite, dias):
     disciplina = db.inserir_disciplina("Python", 40)
     caminho = f"/disciplinas/{disciplina['id']}/aulas"
     data = semestre[limite] + timedelta(days=dias)
+    while data.weekday() > 4:
+        data += timedelta(days=dias)
     dados = {"data": data.isoformat(), "hora_inicio": "08:00", "hora_fim": "09:00"}
     resposta = cliente.post(caminho, json=dados, headers=prof)
-    assert resposta.status_code == 422
-    assert resposta.json() == {"detail": "Data fora do semestre"}
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": f"Fora do semestre ({semestre['inicio']:%d/%m} a {semestre['fim']:%d/%m})."}
     assert db.listar_aulas(disciplina["id"]) == []
     db.executar(f"UPDATE semestres SET {limite} = %s WHERE id = %s", (data, semestre["id"]))
     resposta = cliente.post(caminho, json=dados, headers=prof)
@@ -921,7 +923,7 @@ def test_extra_fora_do_semestre_da_422_e_no_limite_cria(cliente, prof, semestre,
 
 def test_extra_duplicada_da_409_e_cria_quando_data_fica_livre(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
-    hoje = date.today()
+    hoje = dia_util(date.today())
     grade = db.salvar_grade(disciplina["id"], [
         {"dia_semana": hoje.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"},
     ])
@@ -943,7 +945,7 @@ def test_extra_duplicada_da_409_e_cria_quando_data_fica_livre(cliente, prof):
 def test_extra_semestre_encerrado_da_409_e_aberto_cria(cliente, prof, semestre):
     disciplina = db.inserir_disciplina("Python", 40)
     caminho = f"/disciplinas/{disciplina['id']}/aulas"
-    dados = {"data": date.today().isoformat()}
+    dados = {"data": dia_util(date.today()).isoformat()}
     db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (semestre["id"],))
     resposta = cliente.post(caminho, json=dados, headers=prof)
     assert resposta.status_code == 409
@@ -957,7 +959,7 @@ def test_extra_semestre_encerrado_da_409_e_aberto_cria(cliente, prof, semestre):
 
 def test_extra_disciplina_inexistente_da_404_e_existente_cria(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
-    dados = {"data": date.today().isoformat()}
+    dados = {"data": dia_util(date.today()).isoformat()}
     resposta = cliente.post("/disciplinas/999/aulas", json=dados, headers=prof)
     assert resposta.status_code == 404
     assert resposta.json() == {"detail": "Disciplina não encontrada"}
@@ -968,7 +970,7 @@ def test_extra_disciplina_inexistente_da_404_e_existente_cria(cliente, prof):
 
 def test_patch_aula_cancela_reativa_e_atualiza_horarios_sem_apagar(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
-    hoje = date.today()
+    hoje = dia_util(date.today())
     aula = db.executar_retornando(
         "INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem) VALUES (%s, %s, '08:00', '09:00', 'grade') RETURNING *",
         (disciplina["id"], hoje),
@@ -1017,7 +1019,7 @@ def test_cancelar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof, prese
     disciplina = db.inserir_disciplina("Python", 40)
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     db.matricular(aluno["id"], disciplina["id"])
-    hoje = date.today()
+    hoje = dia_util(date.today())
     aula = db.inserir_aula(disciplina["id"], hoje)
     caminho = f"/aulas/{aula['id']}"
     resposta = cliente.patch(caminho, json={"status": "cancelada"}, headers=prof)
@@ -1041,11 +1043,11 @@ def test_remarcar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     db.matricular(aluno["id"], disciplina["id"])
-    hoje = date.today()
+    hoje = dia_util(date.today())
     db.registrar_chamada(disciplina["id"], hoje, [{"aluno_id": aluno["id"], "presente": False}])
     aula = db.listar_aulas(disciplina["id"])[0]
     caminho = f"/aulas/{aula['id']}"
-    dados = {"data": (hoje + timedelta(days=1)).isoformat(), "hora_inicio": "10:00"}
+    dados = {"data": (dia_util(hoje + timedelta(days=1))).isoformat(), "hora_inicio": "10:00", "hora_fim": "11:00"}
     resposta = cliente.patch(caminho, json=dados, headers=prof)
     assert resposta.status_code == 409
     assert resposta.json() == {"detail": "Aula já tem presenças"}
@@ -1056,17 +1058,17 @@ def test_remarcar_com_presenca_da_409_e_sem_presenca_da_200(cliente, prof):
     assert resposta.status_code == 200
     assert resposta.json() == {
         "id": aula["id"], "disciplina_id": disciplina["id"], "data": dados["data"],
-        "hora_inicio": "10:00", "hora_fim": None, "status": "agendada", "origem": "extra", "remarcada_de": hoje.isoformat(),
+        "hora_inicio": "10:00", "hora_fim": "11:00", "status": "agendada", "origem": "extra", "remarcada_de": hoje.isoformat(),
     }
-    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": hoje + timedelta(days=1), "hora_inicio": time(10), "remarcada_de": hoje}]
+    assert db.listar_aulas(disciplina["id"]) == [{**aula, "data": dia_util(hoje + timedelta(days=1)), "hora_inicio": time(10), "hora_fim": time(11), "remarcada_de": hoje}]
 
 
 def test_remarcar_data_ocupada_da_409_e_livre_da_200(cliente, prof):
     disciplina = db.inserir_disciplina("Python", 40)
-    hoje = date.today()
+    hoje = dia_util(date.today())
     inserir = "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) RETURNING *"
     aula = db.executar_retornando(inserir, (disciplina["id"], hoje))
-    outra = db.executar_retornando(inserir, (disciplina["id"], hoje + timedelta(days=1)))
+    outra = db.executar_retornando(inserir, (disciplina["id"], dia_util(hoje + timedelta(days=1))))
     caminho = f"/aulas/{aula['id']}"
     dados = {"data": outra["data"].isoformat(), "status": "cancelada"}
     resposta = cliente.patch(caminho, json=dados, headers=prof)
@@ -1117,7 +1119,7 @@ def test_cancelar_bloqueia_chamada_e_reativar_permite_mesma_chamada(cliente, pro
     disciplina = db.inserir_disciplina("Python", 40)
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     db.matricular(aluno["id"], disciplina["id"])
-    hoje = date.today()
+    hoje = dia_util(date.today())
     criada = cliente.post(f"/disciplinas/{disciplina['id']}/aulas", json={"data": hoje.isoformat()}, headers=prof)
     assert criada.status_code == 201
     aula_id = criada.json()["id"]
@@ -1183,7 +1185,7 @@ def test_rotas_agenda_exigem_professor(cliente, prof, criar_aluno_logado, metodo
     argumentos = {
         "dia": {"params": {"data": hoje.isoformat()}},
         "mes": {"params": {"mes": hoje.strftime("%Y-%m")}},
-        "extra": {"json": {"data": (hoje + timedelta(days=1)).isoformat()}},
+        "extra": {"json": {"data": dia_util(hoje + timedelta(days=1)).isoformat()}},
         "aula": {"json": {"status": "cancelada"}},
     }
     resposta = cliente.request(metodo, caminhos[rota], headers=aluno_headers if perfil else {}, **argumentos[rota])
@@ -1207,8 +1209,8 @@ def test_rotas_agenda_exigem_professor(cliente, prof, criar_aluno_logado, metodo
 @pytest.mark.parametrize("campo, hora", [("hora_inicio", "8:00"), ("hora_fim", "24:00"), ("hora_inicio", "08:00:00")])
 def test_aula_rejeita_hora_fora_do_formato_hh_mm(cliente, prof, metodo, campo, hora):
     disciplina = db.inserir_disciplina("Python", 40)
-    hoje = date.today()
-    dados = {campo: hora}
+    hoje = dia_util(date.today())
+    dados = {"hora_inicio": "08:00", "hora_fim": "09:00", campo: hora}
     if metodo == "POST":
         caminho = f"/disciplinas/{disciplina['id']}/aulas"
         dados["data"] = hoje.isoformat()
@@ -1221,11 +1223,11 @@ def test_aula_rejeita_hora_fora_do_formato_hh_mm(cliente, prof, metodo, campo, h
     resposta = cliente.request(metodo, caminho, json=dados, headers=prof)
     assert resposta.status_code == 422
     assert db.listar_aulas(disciplina["id"]) == aulas
-    dados[campo] = "08:00"
+    dados[campo] = "08:00" if campo == "hora_inicio" else "09:00"
     resposta = cliente.request(metodo, caminho, json=dados, headers=prof)
     assert resposta.status_code == (201 if metodo == "POST" else 200)
-    assert resposta.json()[campo] == "08:00"
-    assert db.listar_aulas(disciplina["id"])[0][campo] == time(8)
+    assert resposta.json()[campo] == dados[campo]
+    assert db.listar_aulas(disciplina["id"])[0][campo] == (time(8) if campo == "hora_inicio" else time(9))
 
 
 def test_agenda_data_invalida_da_422_e_valida_da_200(cliente, prof):

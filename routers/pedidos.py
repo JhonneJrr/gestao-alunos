@@ -1,3 +1,4 @@
+from datetime import date
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -38,7 +39,7 @@ def exigir_sala(sala_id):
 
 
 def exigir_professor_dono(pedido, usuario):
-    if pedido["professor_id"] != usuario["id"]:
+    if pedido["professor_id"] != usuario["id"] or db.professor_da_disciplina(pedido["disciplina_id"]) != usuario["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
 
 
@@ -46,6 +47,8 @@ def conferir_ou_409(pedido, data, hora_inicio, hora_fim, sala_id, prefixo=""):
     # Refaz a conferência de data de um pedido que já existe; com choque, 409 e nada muda.
     disciplina = db.buscar_disciplina(pedido["disciplina_id"])
     semestre = exigir_semestre_aberto(pedido["disciplina_id"])
+    if sala_id is None:
+        sala_id = disciplina["sala_id"]
     mensagem = conferir_data(disciplina, data, hora_inicio, hora_fim, sala_id, semestre)
     if mensagem is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=prefixo + mensagem)
@@ -64,6 +67,8 @@ def criar_pedido(dados: PedidoEntrada, usuario=Depends(auth.exige_professor)):
     if disciplina["professor_id"] != usuario["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão para esta disciplina")
     semestre = exigir_semestre_aberto(dados.disciplina_id)
+    if dados.data < date.today():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Não dá para pedir aula em data que já passou.")
     motivo = dados.motivo.strip()
     if not motivo:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Explique o motivo da aula extra.")
@@ -95,6 +100,7 @@ def aprovar_pedido(pedido_id: int):
 @router.post("/pedidos/{pedido_id}/recusar", response_model=PedidoSaida, dependencies=escola)
 def recusar_pedido(pedido_id: int, dados: PedidoRecusaEntrada):
     pedido = buscar_pedido_ou_404(pedido_id)
+    exigir_semestre_aberto(pedido["disciplina_id"])
     motivo = dados.motivo.strip()
     if not motivo:
         raise HTTPException(
@@ -150,6 +156,7 @@ def aceitar_sugestao(pedido_id: int, usuario=Depends(auth.exige_professor)):
 def recusar_sugestao(pedido_id: int, usuario=Depends(auth.exige_professor)):
     pedido = buscar_pedido_ou_404(pedido_id)
     exigir_professor_dono(pedido, usuario)
+    exigir_semestre_aberto(pedido["disciplina_id"])
     if pedido["status"] != "sugestao":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SEM_SUGESTAO)
     recusado = db.responder_pedido(

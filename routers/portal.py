@@ -41,6 +41,7 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         disciplinas = db.listar_disciplinas(
             tamanho=pagina["total"], professor_id=professor_id, aluno_id=aluno_id,
         )["itens"]
+    disciplinas = [d for d in disciplinas if semestre is not None and d["semestre_id"] == semestre["id"]]
     disciplinas_por_id = {d["id"]: d for d in disciplinas}
     avaliacoes = []
     for disciplina in disciplinas:
@@ -65,10 +66,13 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         auth.pode_ver_aluno(aluno["id"], usuario)
         aluno["email"] = emails.get(aluno["id"])
         aluno["semestre_historico"] = None
-        materias = regras.montar_boletim(db.linhas_boletim(aluno["id"], professor_id=professor_id))
+        materias = regras.montar_boletim([
+            l for l in db.linhas_boletim(aluno["id"], professor_id=professor_id) if l["d_id"] in disciplinas_por_id
+        ])
         frequencias = {
             l["d_id"]: regras.percentual(l["presentes"], l["aulas"])
             for l in db.linhas_frequencia_aluno(aluno["id"], professor_id=professor_id)
+            if l["d_id"] in disciplinas_por_id
         }
         metricas_disciplinas = []
         for materia in materias:

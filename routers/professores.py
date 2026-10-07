@@ -57,6 +57,11 @@ def salvar_ocupacoes(professor_id: int, dados: OcupacoesEntrada):
         )
         if choque is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
+    concretas = [a for a in db.aulas_futuras_do_semestre(None, professor_id=professor_id)
+                 if a["hora_inicio"] is not None and a["hora_fim"] is not None]
+    choque = regras.choque_grade(itens, [], concretas, professor)
+    if choque is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=choque)
     return db.salvar_ocupacoes(professor_id, itens)
 
 

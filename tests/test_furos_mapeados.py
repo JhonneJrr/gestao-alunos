@@ -2,7 +2,7 @@
 Furos de logica ja MAPEADOS (docs/mapa-furos-logica-escolar.md) viram testes que FALHAM DE PROPOSITO.
 
 Cada teste descreve o comportamento CORRETO esperado e roda o cenario real pela API.
-Hoje a ultima assercao de cada um falha, por isso a marca xfail(strict=True):
+Os furos corrigidos ficam como testes normais. Os restantes mantem xfail(strict=True):
   - enquanto o furo existir, o teste aparece como "xfailed" e a suite fica verde;
   - quando alguem consertar o furo, o teste vira XPASS e, como e "strict", FALHA de proposito,
     avisando que e hora de tirar a marca xfail daquele teste.
@@ -95,7 +95,6 @@ def cenario(cliente, escola, professor_a, professor_b, criar_aluno_logado):
 
 # ------------------------------------------------------------------ 6.x: diario de classe e agenda
 
-@pytest.mark.xfail(strict=True, reason="furo 6.1 do mapa: salvar a mesma grade de novo desfaz o cancelamento de aula futura")
 def test_furo_6_1_salvar_a_mesma_grade_nao_desfaz_cancelamento(cliente, cenario):
     c = cenario
     itens = [faixa(1, "13:30", "15:10")]
@@ -113,9 +112,9 @@ def test_furo_6_1_salvar_a_mesma_grade_nao_desfaz_cancelamento(cliente, cenario)
     assert depois is not None  # a aula da data continua existindo
     # correto: o cancelamento continua valendo (hoje a aula volta como agendada, com outro id)
     assert depois["status"] == "cancelada"
+    assert depois["id"] == aula["id"]
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.3 do mapa: aula avulsa direta num sabado nao passa pelas regras do pedido")
 def test_furo_6_3_aula_avulsa_num_sabado_e_recusada(cliente, cenario):
     c = cenario
     corpo_util = {"data": TERCA.isoformat(), "hora_inicio": "13:30", "hora_fim": "15:10"}
@@ -125,10 +124,10 @@ def test_furo_6_3_aula_avulsa_num_sabado_e_recusada(cliente, cenario):
         "data": SABADO.isoformat(), "hora_inicio": "13:30", "hora_fim": "15:10",
     })
     # correto: sabado nao tem aula (o pedido de aula extra recusa com 409); hoje devolve 201
-    assert sabado.status_code in (409, 422)
+    assert sabado.status_code == 409
+    assert sabado.json() == {"detail": "Escolha um dia de segunda a sexta."}
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.3 do mapa: aula avulsa direta em dia de feriado nao passa pelas regras do pedido")
 def test_furo_6_3_aula_avulsa_em_feriado_e_recusada(cliente, cenario):
     c = cenario
     db.salvar_evento({
@@ -146,10 +145,10 @@ def test_furo_6_3_aula_avulsa_em_feriado_e_recusada(cliente, cenario):
         "data": QUARTA.isoformat(), "hora_inicio": "13:30", "hora_fim": "15:10",
     })
     # correto: recusado como o pedido; hoje devolve 201
-    assert feriado.status_code in (409, 422)
+    assert feriado.status_code == 409
+    assert feriado.json() == {"detail": "Dia sem aula: Recesso."}
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.4 do mapa: chamada numa data sem aula prevista (domingo) e aceita e cria aula")
 def test_furo_6_4a_chamada_em_data_sem_aula_prevista_e_recusada(cliente, cenario):
     c = cenario
     db.matricular(c["aluno"]["id"], c["disc_a"])
@@ -158,10 +157,11 @@ def test_furo_6_4a_chamada_em_data_sem_aula_prevista_e_recusada(cliente, cenario
     assert chamada(cliente, c["a"], c["disc_a"], SEGUNDA, [c["aluno"]["id"]]).status_code == 204
     domingo = chamada(cliente, c["a"], c["disc_a"], DOMINGO, [c["aluno"]["id"]])
     # correto: nao existe aula prevista no domingo, entao a chamada e recusada (hoje 204 e cria aula)
-    assert domingo.status_code in (404, 409, 422)
+    assert domingo.status_code == 409
+    assert domingo.json() == {"detail": "Não há aula prevista nessa data."}
+    assert db.buscar_aula_do_dia(c["disc_a"], DOMINGO) is None
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.4 do mapa: chamada aceita aluno que nao esta matriculado na disciplina")
 def test_furo_6_4b_chamada_com_aluno_nao_matriculado_e_recusada(cliente, cenario):
     c = cenario
     estranho = db.inserir_aluno("Beto", 20, "2026002", 0)
@@ -170,11 +170,10 @@ def test_furo_6_4b_chamada_com_aluno_nao_matriculado_e_recusada(cliente, cenario
     # ancora: com so o aluno matriculado a chamada funciona
     assert chamada(cliente, c["a"], c["disc_a"], SEGUNDA, [c["aluno"]["id"]]).status_code == 204
     resposta = chamada(cliente, c["a"], c["disc_a"], SEGUNDA, [c["aluno"]["id"], estranho["id"]])
-    # correto: aluno de fora da disciplina e recusado (hoje 204)
-    assert resposta.status_code in (404, 409, 422)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": f"O aluno {estranho['id']} não está matriculado nessa disciplina."}
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.4 do mapa: chamada aceita data fora do semestre e cria aula fantasma")
 def test_furo_6_4c_chamada_fora_do_semestre_e_recusada(cliente, cenario, semestre):
     c = cenario
     db.matricular(c["aluno"]["id"], c["disc_a"])
@@ -183,12 +182,11 @@ def test_furo_6_4c_chamada_fora_do_semestre_e_recusada(cliente, cenario, semestr
     assert chamada(cliente, c["a"], c["disc_a"], SEGUNDA, [c["aluno"]["id"]]).status_code == 204
     fora = semestre["fim"] + timedelta(days=10)
     resposta = chamada(cliente, c["a"], c["disc_a"], fora, [c["aluno"]["id"]])
-    # correto: data depois do fim do semestre e recusada (hoje 204)
-    assert resposta.status_code in (404, 409, 422)
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": f"Fora do semestre ({semestre['inicio']:%d/%m} a {semestre['fim']:%d/%m})."}
 
 
-@pytest.mark.xfail(strict=True, reason="furo M1 do mapa: duas faixas da mesma disciplina no mesmo dia geram uma aula so, em silencio")
-def test_furo_m1_duas_faixas_no_mesmo_dia_geram_duas_aulas_ou_a_grade_e_recusada(cliente, cenario):
+def test_furo_m1_duas_faixas_no_mesmo_dia_sao_recusadas(cliente, cenario):
     c = cenario
     primeira = faixa(3, "13:30", "15:10")
     segunda = faixa(3, "15:30", "17:10")
@@ -205,10 +203,9 @@ def test_furo_m1_duas_faixas_no_mesmo_dia_geram_duas_aulas_ou_a_grade_e_recusada
     assert len(aulas_na_quarta()) == 1
     # as duas juntas, no mesmo dia
     resposta = salvar_grade(cliente, c["escola"], c["disc_a"], [primeira, segunda])
-    recusada = resposta.status_code in (409, 422)
-    # correto: ou a grade e recusada, ou cada faixa gera a sua aula (2 aulas na quarta);
-    # hoje responde 200 e so uma faixa vira aula
-    assert recusada or len(aulas_na_quarta()) == 2
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Uma disciplina só pode ter uma aula por dia na grade."}
+    assert len(aulas_na_quarta()) == 1
 
 
 # ------------------------------------------------------------------ 3.x: matriculas
@@ -245,7 +242,6 @@ def test_furo_3_5_matricular_de_novo_nao_devolve_matricula_realizada(cliente, ce
 
 # ------------------------------------------------------------------ 4.1 e 6.5: ocupacao do professor
 
-@pytest.mark.xfail(strict=True, reason="furo 4.1 do mapa: ocupacao nova do professor contradiz aula extra ja aprovada")
 def test_furo_4_1_ocupacao_sobre_aula_extra_aprovada_da_409(cliente, cenario):
     c = cenario
     criar_aula_extra_aprovada(cliente, c)  # segunda, 13:30-15:10
@@ -259,7 +255,6 @@ def test_furo_4_1_ocupacao_sobre_aula_extra_aprovada_da_409(cliente, cenario):
     assert resposta.status_code == 409
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.5 do mapa: reativar aula cancelada nao revalida a ocupacao que o professor ganhou")
 def test_furo_6_5_reativar_aula_sobre_ocupacao_nova_da_409(cliente, cenario):
     c = cenario
     aula = criar_aula_extra_aprovada(cliente, c)  # segunda, 13:30-15:10
@@ -276,7 +271,6 @@ def test_furo_6_5_reativar_aula_sobre_ocupacao_nova_da_409(cliente, cenario):
 
 # ------------------------------------------------------------------ 5.x: semestre e calendario
 
-@pytest.mark.xfail(strict=True, reason="furo 5.3 do mapa: evento so aceita datas de 2026 (422), calendario trava em 2027")
 def test_furo_5_3_evento_de_2027_dentro_do_semestre_e_aceito(cliente, cenario):
     c = cenario
     semestre_atual = cliente.get("/semestres/atual", headers=c["escola"]).json()
@@ -286,16 +280,19 @@ def test_furo_5_3_evento_de_2027_dentro_do_semestre_e_aceito(cliente, cenario):
     })
     assert novo.status_code == 201  # ancora: semestre de 2027 existe e esta ativo
     assert cliente.get("/semestres/atual", headers=c["escola"]).json()["id"] == novo.json()["id"]
-    em_2026 = cliente.post("/eventos", headers=c["escola"], json={"tipo": "evento", "titulo": "Feira", "data": "2026-11-20"})
-    assert em_2026.status_code == 201  # ancora: o corpo do evento esta certo
     em_2027 = cliente.post("/eventos", headers=c["escola"], json={"tipo": "evento", "titulo": "Feira", "data": "2027-03-10"})
     # correto: data de 2027 dentro do semestre ativo e aceita (hoje 422 "ano letivo de 2026")
     assert em_2027.status_code == 201
+    fora = cliente.post("/eventos", headers=c["escola"], json={"tipo": "evento", "titulo": "Feira", "data": "2026-11-20"})
+    assert fora.status_code == 422
+    assert fora.json() == {"detail": "A data precisa estar no ano letivo de 2027."}
 
 
-@pytest.mark.xfail(strict=True, reason="furo 5.8 do mapa: recusar pedido pendente continua permitido depois do encerramento")
 def test_furo_5_8_recusar_pedido_com_semestre_encerrado_da_409(cliente, cenario):
     c = cenario
+    aberto = pedir_aula_extra(cliente, c["a"], c["disc_a"], QUARTA)
+    assert aberto.status_code == 201
+    assert cliente.post(f"/pedidos/{aberto.json()['id']}/recusar", json={"motivo": "Sem sala."}, headers=c["escola"]).status_code == 200
     pedido = pedir_aula_extra(cliente, c["a"], c["disc_a"]).json()
     semestre_atual = cliente.get("/semestres/atual", headers=c["escola"]).json()
     assert cliente.post(f"/semestres/{semestre_atual['id']}/encerrar", headers=c["escola"]).status_code == 200
@@ -313,8 +310,7 @@ def test_furo_5_8_recusar_pedido_com_semestre_encerrado_da_409(cliente, cenario)
 
 # ------------------------------------------------------------------ 6.7 e M2: horario e data de aula
 
-@pytest.mark.xfail(strict=True, reason="furo 6.7 do mapa: PATCH de aula aceita hora_inicio depois de hora_fim")
-def test_furo_6_7_patch_de_aula_com_intervalo_invertido_da_422(cliente, cenario):
+def test_furo_6_7_patch_de_aula_com_intervalo_invertido_da_409(cliente, cenario):
     c = cenario
     # aula sem horario definido (so a data)
     criada = cliente.post(f"/disciplinas/{c['disc_a']}/aulas", json={"data": TERCA.isoformat()}, headers=c["escola"])
@@ -324,12 +320,11 @@ def test_furo_6_7_patch_de_aula_com_intervalo_invertido_da_422(cliente, cenario)
     valido = cliente.patch(f"/aulas/{aula_id}", json={"hora_inicio": "13:30", "hora_fim": "15:10"}, headers=c["escola"])
     assert valido.status_code == 200 and valido.json()["hora_inicio"] == "13:30"
     invertido = cliente.patch(f"/aulas/{aula_id}", json={"hora_inicio": "16:00", "hora_fim": "15:00"}, headers=c["escola"])
-    # correto: 422 do contrato. Hoje responde 409 (a conferencia de data pega o intervalo invertido
-    # so quando os dois horarios chegam juntos), entao o furo real e a falta de validacao no contrato.
-    assert invertido.status_code == 422
+    # Intervalo completo: 409 da conferencia de data, conforme o brief.
+    assert invertido.status_code == 409
+    assert invertido.json() == {"detail": "O fim precisa ser depois do início."}
 
 
-@pytest.mark.xfail(strict=True, reason="furo 6.7 do mapa (variante): PATCH de aula aceita intervalo incompleto, so com hora_inicio")
 def test_furo_6_7b_patch_de_aula_com_intervalo_incompleto_e_recusado(cliente, cenario):
     # Extra ao pedido: o caso do mapa "intervalo incompleto". Sem hora_fim, a aula fica com inicio e sem fim.
     c = cenario
@@ -339,10 +334,9 @@ def test_furo_6_7b_patch_de_aula_com_intervalo_incompleto_e_recusado(cliente, ce
     assert criada.json()["hora_inicio"] is None and criada.json()["hora_fim"] is None  # ancora: aula sem horario
     incompleto = cliente.patch(f"/aulas/{aula_id}", json={"hora_inicio": "13:30"}, headers=c["escola"])
     # correto: um horario so com inicio e recusado (hoje 200 e grava a aula com hora_inicio e sem hora_fim)
-    assert incompleto.status_code in (409, 422)
+    assert incompleto.status_code == 422
 
 
-@pytest.mark.xfail(strict=True, reason="furo M2 do mapa: pedido de aula extra e aceito em data anterior a hoje")
 def test_furo_m2_pedido_em_data_passada_e_recusado(cliente, cenario):
     c = cenario
     futuro = pedir_aula_extra(cliente, c["a"], c["disc_a"], SEGUNDA)
@@ -352,8 +346,9 @@ def test_furo_m2_pedido_em_data_passada_e_recusado(cliente, cenario):
         passado -= timedelta(days=1)
     assert passado < date.today()
     resposta = pedir_aula_extra(cliente, c["a"], c["disc_a"], passado)
-    # correto: 409 ou 422, nao se pede aula extra para ontem (hoje 201)
-    assert resposta.status_code in (409, 422)
+    # Data passada tem a mensagem e o codigo definidos no brief.
+    assert resposta.status_code == 409
+    assert resposta.json() == {"detail": "Não dá para pedir aula em data que já passou."}
 
 
 # ------------------------------------------------------------------ 7.x: avaliacoes e alunos
