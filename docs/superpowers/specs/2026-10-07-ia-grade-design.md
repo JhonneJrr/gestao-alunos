@@ -103,9 +103,9 @@ Para cada disciplina da proposta, na ordem recebida:
 1. `disciplina_id` que não é do semestre ativo: descartada sem aparecer na saída.
 2. Item fora dos quatro blocos da janela ou em sábado/domingo: recusada com `Horário fora da janela da escola (segunda a sexta, 08:00–17:10).`
 3. Choque com horário ocupado do professor: recusada com a mensagem da Parte 2.
-4. Choque com QUALQUER outra disciplina do semestre (a grade proposta das já aceitas nesta conferência; a grade atual das demais): recusada com `Choca com {disciplina} ({dia}, {inicio}–{fim}).`
+4. Choque com QUALQUER outra disciplina do semestre: compara com a grade atual das que não estão na proposta ou estão no conjunto de ids recusados; com a grade proposta das anteriores já aceitas nesta passada; não compara com as propostas posteriores ainda não recusadas. Entre propostas que disputam o mesmo horário, ganha a primeira. Em caso de choque: recusada com `Choca com {disciplina} ({dia}, {inicio}–{fim}).`
 
-Uma disciplina com qualquer item recusado é recusada inteira (com o primeiro motivo) e não entra em `proposta`.
+O conjunto de ids recusados começa vazio. Ao fim de cada passada, os novos ids recusados são acrescentados ao conjunto e a conferência inteira recomeça do zero, pois a grade atual dessas disciplinas voltou à comparação. Para quando não houver novos ids recusados; a saída é a da última passada, com aceitas e recusadas na ordem da proposta e os motivos recalculados nessa passada. Uma disciplina com qualquer item recusado é recusada inteira (com o primeiro motivo) e não entra em `proposta`.
 
 Se houver recusadas, o servidor faz **uma** segunda chamada ao Gemini, acrescentando à conversa uma mensagem de usuário com a lista dos motivos e o pedido de corrigir; a segunda resposta é conferida do mesmo jeito e é ela que vai para a saída. No máximo duas chamadas por requisição.
 

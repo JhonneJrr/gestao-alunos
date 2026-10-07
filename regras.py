@@ -96,40 +96,65 @@ def conferir_proposta(proposta, disciplinas, grades, professores):
     blocos = [("08:00", "09:40"), ("10:00", "11:40"), ("13:30", "15:10"), ("15:30", "17:10")]
     dias = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
     por_id = {d["id"]: d for d in disciplinas}
-    grades_aceitas = {}
-    aceitas, recusadas = [], []
-    for candidata in proposta:
-        disciplina_id = candidata["disciplina_id"]
-        if disciplina_id not in por_id:
+    ultimas = {p["disciplina_id"]: i for i, p in enumerate(proposta)}
+    normalizada = []
+    for i, candidata in enumerate(proposta):
+        if ultimas[candidata["disciplina_id"]] != i:
             continue
-        disciplina = por_id[disciplina_id]
-        itens = candidata["itens"]
-        motivo = None
-        for item in itens:
-            if (item["dia_semana"] not in range(1, 6)
-                    or (item["hora_inicio"], item["hora_fim"]) not in blocos):
-                motivo = "Horário fora da janela da escola (segunda a sexta, 08:00–17:10)."
-                break
-        if motivo is None and disciplina["professor_id"] is not None:
-            professor = professores[disciplina["professor_id"]]
-            motivo = choque_grade(itens, professor["ocupacoes"], [], professor)
-        if motivo is None:
-            for outra in disciplinas:
-                if outra["id"] == disciplina_id:
-                    continue
-                horarios = grades_aceitas.get(outra["id"], grades[outra["id"]])
-                for outro in horarios:
-                    # Reutiliza a comparação de horários da organização manual.
-                    if choque_grade(itens, [], [{**outro, "disciplina_nome": outra["nome"]}],
-                                    {"nome": "", "email": ""}) is not None:
-                        dia = dias[outro["dia_semana"] - 1]
-                        motivo = f"Choca com {outra['nome']} ({dia}, {outro['hora_inicio']}–{outro['hora_fim']})."
-                        break
-                if motivo is not None:
+        itens, vistos = [], set()
+        for item in candidata["itens"]:
+            chave = (item["dia_semana"], item["hora_inicio"], item["hora_fim"])
+            if chave not in vistos:
+                itens.append(item)
+                vistos.add(chave)
+        normalizada.append({**candidata, "itens": itens})
+    ids_propostos = {p["disciplina_id"] for p in normalizada}
+    ids_recusados = set()
+    while True:
+        grades_aceitas = {}
+        aceitas, recusadas = [], []
+        for candidata in normalizada:
+            disciplina_id = candidata["disciplina_id"]
+            if disciplina_id not in por_id:
+                continue
+            disciplina = por_id[disciplina_id]
+            itens = candidata["itens"]
+            motivo = None
+            for item in itens:
+                if (item["dia_semana"] not in range(1, 6)
+                        or (item["hora_inicio"], item["hora_fim"]) not in blocos):
+                    motivo = "Horário fora da janela da escola (segunda a sexta, 08:00–17:10)."
                     break
-        if motivo is not None:
-            recusadas.append({"disciplina_id": disciplina_id, "disciplina_nome": disciplina["nome"], "motivo": motivo})
-        else:
-            aceitas.append(candidata)
-            grades_aceitas[disciplina_id] = itens
-    return aceitas, recusadas
+            if motivo is None and disciplina["professor_id"] is not None:
+                professor = professores[disciplina["professor_id"]]
+                motivo = choque_grade(itens, professor["ocupacoes"], [], professor)
+            if motivo is None:
+                for outra in disciplinas:
+                    if outra["id"] == disciplina_id:
+                        continue
+                    if outra["id"] not in ids_propostos or outra["id"] in ids_recusados:
+                        horarios = grades[outra["id"]]
+                    elif outra["id"] in grades_aceitas:
+                        horarios = grades_aceitas[outra["id"]]
+                    else:
+                        # Propostas posteriores sairão da grade atual.
+                        continue
+                    for outro in horarios:
+                        # Reutiliza a comparação de horários da organização manual.
+                        if choque_grade(itens, [], [{**outro, "disciplina_nome": outra["nome"]}],
+                                        {"nome": "", "email": ""}) is not None:
+                            dia = dias[outro["dia_semana"] - 1]
+                            motivo = f"Choca com {outra['nome']} ({dia}, {outro['hora_inicio']}–{outro['hora_fim']})."
+                            break
+                    if motivo is not None:
+                        break
+            if motivo is not None:
+                recusadas.append({"disciplina_id": disciplina_id, "disciplina_nome": disciplina["nome"], "motivo": motivo})
+            else:
+                aceitas.append(candidata)
+                grades_aceitas[disciplina_id] = itens
+        novos_recusados = {r["disciplina_id"] for r in recusadas} - ids_recusados
+        if not novos_recusados:
+            return aceitas, recusadas
+        # A grade atual das recusadas volta à comparação na próxima passada.
+        ids_recusados.update(novos_recusados)

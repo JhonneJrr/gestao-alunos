@@ -112,7 +112,7 @@ def test_assistente_sem_semestre(cliente, escola, semestre, assistente_simulado)
 
 
 def test_assistente_proposta_nomes_contexto_sem_alunos_e_sem_gravar(
-    cliente, escola, professor_a, semestre, criar_aluno_logado, monkeypatch,
+    cliente, escola, professor_a, professor_b, semestre, criar_aluno_logado, monkeypatch,
 ):
     aluno, _ = criar_aluno_logado(nome="Aluno reservado", email="reservado@escola.com")
     disciplina_id = professor_a["disciplina"]["id"]
@@ -136,9 +136,103 @@ def test_assistente_proposta_nomes_contexto_sem_alunos_e_sem_gravar(
                   "13:30", "15:10", "15:30", "17:10", "COMPLETA", "português", "já tem grade"):
         assert texto in contexto
     assert "Aluno reservado" not in contexto and "reservado@escola.com" not in contexto
+    for professor in (professor_a, professor_b):
+        assert professor["usuario"]["email"] not in contexto
+        assert professor["usuario"]["nome"] in contexto
+    dados_contexto = json.loads(contexto.split("Contexto: ", 1)[1])
+    assert dados_contexto["professores"] == [
+        {"id": professor_a["usuario"]["id"], "nome": "Professor A", "ocupacoes": [ocupacao]},
+        {"id": professor_b["usuario"]["id"], "nome": "Professor B", "ocupacoes": []},
+    ]
+    assert dados_contexto["disciplinas"][0] == {
+        "id": disciplina_id, "nome": "Disciplina A", "carga_horaria": 40,
+        "professor_id": professor_a["usuario"]["id"], "professor_nome": "Professor A", "grade": [horario(5)],
+    }
     assert db.listar_grade(disciplina_id) == [horario(5)]
     assert db.listar_aulas(disciplina_id) == aulas
     assert db.listar_ocupacoes(professor_a["usuario"]["id"]) == [ocupacao]
+
+
+def test_assistente_contexto_professor_sem_nome_preserva_saida(cliente, escola, professor_a, monkeypatch):
+    professor_id = professor_a["usuario"]["id"]
+    disciplina_id = professor_a["disciplina"]["id"]
+    db.executar("UPDATE usuarios SET nome = NULL WHERE id = %s", (professor_id,))
+    ocupacao = {**horario(1), "motivo": "Outra escola"}
+    db.salvar_ocupacoes(professor_id, [ocupacao])
+    chamadas = simular_proposta(monkeypatch, [{"disciplina_id": disciplina_id, "itens": [horario()]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200
+    assert resposta.json()["proposta"][0]["professor_nome"] == professor_a["usuario"]["email"]
+    sistema = chamadas[0][0]
+    assert professor_a["usuario"]["email"] not in sistema
+    contexto = json.loads(sistema.split("Contexto: ", 1)[1])
+    assert contexto["professores"] == [{"id": professor_id, "nome": f"Professor {professor_id}",
+                                        "ocupacoes": [ocupacao]}]
+    assert contexto["disciplinas"][0]["professor_nome"] == f"Professor {professor_id}"
+
+
+@pytest.mark.parametrize("inverter", [False, True])
+def test_assistente_aceita_troca_de_horarios(cliente, escola, professor_a, professor_b, monkeypatch, inverter):
+    a = professor_a["disciplina"]["id"]
+    b = professor_b["disciplina"]["id"]
+    db.salvar_grade(a, [horario(2)])
+    db.salvar_grade(b, [horario(3)])
+    proposta = [{"disciplina_id": a, "itens": [horario(3)]},
+                {"disciplina_id": b, "itens": [horario(2)]}]
+    if inverter:
+        proposta.reverse()
+    chamadas = simular_proposta(monkeypatch, proposta)
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200
+    esperada = [
+        {"disciplina_id": a, "disciplina_nome": "Disciplina A", "professor_nome": "Professor A", "itens": [horario(3)]},
+        {"disciplina_id": b, "disciplina_nome": "Disciplina B", "professor_nome": "Professor B", "itens": [horario(2)]},
+    ]
+    assert resposta.json() == {"resposta": "Sugestão de grade.",
+                               "proposta": esperada[::-1] if inverter else esperada, "recusados": []}
+    assert len(chamadas) == 1
+
+
+def test_assistente_recusa_cadeia_quando_professor_impede_mudanca(
+    cliente, escola, professor_a, professor_b, monkeypatch,
+):
+    a = professor_a["disciplina"]["id"]
+    b = professor_b["disciplina"]["id"]
+    db.salvar_grade(a, [horario(2)])
+    db.salvar_grade(b, [horario(3)])
+    db.salvar_ocupacoes(professor_b["usuario"]["id"], [{**horario(4), "motivo": "Outra escola"}])
+    chamadas = simular_proposta(monkeypatch, [
+        {"disciplina_id": a, "itens": [horario(3)]},
+        {"disciplina_id": b, "itens": [horario(4)]},
+    ])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200
+    assert resposta.json() == {"resposta": "Sugestão de grade.", "proposta": [], "recusados": [
+        {"disciplina_id": a, "disciplina_nome": "Disciplina A", "motivo": "Choca com Disciplina B (quarta, 08:00–09:40)."},
+        {"disciplina_id": b, "disciplina_nome": "Disciplina B",
+         "motivo": "Choca com um horário ocupado de Professor B (quinta, 08:00–09:40: Outra escola)."},
+    ]}
+    assert len(chamadas) == 2
+
+
+def test_assistente_ultima_disciplina_repetida_e_itens_unicos(
+    cliente, escola, professor_a, professor_b, monkeypatch,
+):
+    a = professor_a["disciplina"]["id"]
+    b = professor_b["disciplina"]["id"]
+    chamadas = simular_proposta(monkeypatch, [
+        {"disciplina_id": a, "itens": [horario(7)]},
+        {"disciplina_id": b, "itens": [horario(2)]},
+        {"disciplina_id": a, "itens": [horario(4), horario(3), horario(4)]},
+    ])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200
+    assert resposta.json() == {"resposta": "Sugestão de grade.", "proposta": [
+        {"disciplina_id": b, "disciplina_nome": "Disciplina B", "professor_nome": "Professor B", "itens": [horario(2)]},
+        {"disciplina_id": a, "disciplina_nome": "Disciplina A", "professor_nome": "Professor A",
+         "itens": [horario(4), horario(3)]},
+    ], "recusados": []}
+    assert len(chamadas) == 1
 
 
 def test_assistente_descarta_outro_semestre(cliente, escola, professor_a, semestre, monkeypatch):
@@ -206,6 +300,38 @@ def test_assistente_devolve_segunda_resposta_corrigida(cliente, escola, professo
     assert resposta.json()["recusados"] == [] and len(chamadas) == 2
     assert chamadas[1][1] == ["modelo-teste"]
     assert db.listar_grade(disciplina_id) == []
+
+
+@pytest.mark.parametrize("falha", [gemini.NaoConfigurado, gemini.LimiteDeUso, gemini.FalhaAssistente,
+                                  {}, {"resposta": "Inválida.", "proposta": "inválida"}])
+def test_assistente_falha_na_correcao_preserva_primeira_conferencia(
+    cliente, escola, professor_a, professor_b, monkeypatch, falha,
+):
+    a = professor_a["disciplina"]["id"]
+    b = professor_b["disciplina"]["id"]
+    chamadas = []
+
+    def gerar(sistema, mensagens, modelos=None):
+        chamadas.append((copy.deepcopy(mensagens), modelos))
+        if len(chamadas) == 2:
+            if isinstance(falha, dict):
+                return falha, "modelo-teste"
+            raise falha()
+        return {"resposta": "Primeira.", "proposta": [
+            {"disciplina_id": a, "itens": [horario(2)]},
+            {"disciplina_id": b, "itens": [horario(7)]},
+        ]}, "modelo-teste"
+
+    monkeypatch.setattr(gemini, "gerar", gerar)
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200
+    assert resposta.json() == {"resposta": "Primeira.", "proposta": [
+        {"disciplina_id": a, "disciplina_nome": "Disciplina A", "professor_nome": "Professor A", "itens": [horario(2)]},
+    ], "recusados": [
+        {"disciplina_id": b, "disciplina_nome": "Disciplina B",
+         "motivo": "Horário fora da janela da escola (segunda a sexta, 08:00–17:10)."},
+    ]}
+    assert len(chamadas) == 2 and chamadas[1][1] == ["modelo-teste"]
 
 
 @pytest.mark.parametrize("dados", [{}, {"resposta": "Olá", "proposta": "inválida"}])

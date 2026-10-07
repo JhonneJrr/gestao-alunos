@@ -29,15 +29,22 @@ def sugerir_grade(dados: IAGradeEntrada):
     professores = db.consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
     ocupacoes = db.ocupacoes_dos_professores([p["id"] for p in professores])
     por_professor = {}
+    professores_contexto = []
     for professor in professores:
         professor["ocupacoes"] = ocupacoes[professor["id"]]
         por_professor[professor["id"]] = professor
+        professores_contexto.append({
+            "id": professor["id"],
+            "nome": professor["nome"] if professor["nome"] is not None else f"Professor {professor['id']}",
+            "ocupacoes": professor["ocupacoes"],
+        })
+    nomes_contexto = {p["id"]: p["nome"] for p in professores_contexto}
     grades = {d["id"]: db.listar_grade(d["id"]) for d in disciplinas}
     contexto = {
         "semestre": {"nome": semestre["nome"], "inicio": str(semestre["inicio"]), "fim": str(semestre["fim"])},
-        "disciplinas": [{**d, "professor": por_professor.get(d["professor_id"]), "grade": grades[d["id"]]}
+        "disciplinas": [{**d, "professor_nome": nomes_contexto.get(d["professor_id"]), "grade": grades[d["id"]]}
                         for d in disciplinas],
-        "professores": professores,
+        "professores": professores_contexto,
     }
     sistema = (
         "Você é o assistente de grade da escola. Responda em português do Brasil, de forma curta. "
@@ -66,14 +73,18 @@ def sugerir_grade(dados: IAGradeEntrada):
                               + json.dumps(recusados, ensure_ascii=False)})
             modelos = [modelo]
     except gemini.NaoConfigurado as erro:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(erro)) from None
+        if tentativa == 0:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(erro)) from None
     except gemini.LimiteDeUso as erro:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(erro)) from None
+        if tentativa == 0:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(erro)) from None
     except gemini.FalhaAssistente as erro:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(erro)) from None
+        if tentativa == 0:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(erro)) from None
     except ValidationError:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail="Não consegui falar com o assistente. Tente de novo.") from None
+        if tentativa == 0:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail="Não consegui falar com o assistente. Tente de novo.") from None
     por_disciplina = {d["id"]: d for d in disciplinas}
     for item in proposta:
         disciplina = por_disciplina[item["disciplina_id"]]
