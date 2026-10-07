@@ -27,7 +27,7 @@ Valem só para disciplinas do **semestre ativo** (não encerrado). Disciplina se
 - **R3.** `POST /disciplinas` com `turma_id`: todos os alunos dessa turma são matriculados nela.
 - **R4.** `PATCH /disciplinas/{id}` mudando `turma_id` de A para B: matricula todos os alunos de B; dos alunos de A, desmatricula quem não tem nota nem presença NESTA disciplina e mantém quem tem. `turma_id` igual ao atual, ou ausente, não faz nada. Se a disciplina fica sem turma (`null`), ninguém é matriculado nem desmatriculado.
 - **R5.** `POST` e `DELETE /alunos/{id}/matricular/{disciplina_id}` continuam permitidos (exceções individuais); as demais regras de matrícula (semestre aberto, nota ou presença impedem desmatricular) não mudam.
-- A chamada passa a ter como lista os alunos **matriculados** na disciplina (não os da turma): com a matrícula automática os dois coincidem, e a matrícula individual cobre as exceções. A API só aceita presença de aluno matriculado (ver furo 6.4b).
+- A chamada passa a ter como lista os alunos **matriculados** na disciplina (não os da turma): com a matrícula automática os dois coincidem, e a matrícula individual cobre as exceções. Fazer a API recusar presença de aluno não matriculado (furo 6.4b do mapa) fica para a etapa seguinte, a dos furos; NESTA etapa a chamada não muda no back.
 
 ## 4. Seed (`seed.py --apagar-tudo`)
 
