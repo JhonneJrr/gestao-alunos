@@ -418,3 +418,83 @@ class DashboardSaida(BaseModel):
     frequencia_media: Optional[float]
     alunos_em_risco: List[ResumoAluno]
     ranking: List[ResumoAluno]
+
+
+# --------------------------------------------------------------------------
+# PORTAL
+# --------------------------------------------------------------------------
+
+class PortalAlunoSaida(AlunoSaida):
+    email: Optional[str]
+    semestre_historico: Optional[str]
+
+
+class PortalProfessorSaida(BaseModel):
+    id: int
+    nome: Optional[str]
+    email: str
+
+
+class PortalDisciplinaSaida(DisciplinaSaida):
+    grade: List[GradeItem]
+
+
+class PortalMatriculaSaida(BaseModel):
+    aluno_id: int
+    disciplina_id: int
+
+
+class PortalNotaSaida(BaseModel):
+    aluno_id: int
+    avaliacao_id: int
+    valor: float
+
+
+class PortalAulaSaida(AulaDetalheSaida):
+    remarcada_de: Optional[date]
+    chamada_feita: bool
+    chamada: Optional[List[PresencaItem]]
+
+
+class PortalAvisoSaida(AvisoSaida):
+    autor_id: Optional[int]
+
+
+class PortalMetricaDisciplinaSaida(BaseModel):
+    disciplina_id: int
+    media: Optional[float]
+    parcial: bool
+    frequencia: Optional[float]
+
+
+class PortalMetricaSaida(SituacaoSaida):
+    aluno_id: int
+    disciplinas: List[PortalMetricaDisciplinaSaida]
+
+
+class PortalResumoSemestreSaida(BaseModel):
+    disciplina: DisciplinaAninhada
+    total_alunos: int
+    aprovados: int
+    reprovados: int
+    media_turma: Optional[float]
+    frequencia_media: Optional[float]
+
+
+class PortalSemestreEncerradoSaida(SemestreSaida):
+    resumo: List[PortalResumoSemestreSaida]
+
+
+class PortalEstadoSaida(BaseModel):
+    usuario: UsuarioSaida
+    semestre: Optional[SemestreSaida]
+    semestres_encerrados: List[PortalSemestreEncerradoSaida]
+    professores: List[PortalProfessorSaida]
+    alunos: List[PortalAlunoSaida]
+    disciplinas: List[PortalDisciplinaSaida]
+    matriculas: List[PortalMatriculaSaida]
+    avaliacoes: List[AvaliacaoSaida]
+    notas: List[PortalNotaSaida]
+    aulas: List[PortalAulaSaida]
+    avisos: List[PortalAvisoSaida]
+    metricas: List[PortalMetricaSaida]

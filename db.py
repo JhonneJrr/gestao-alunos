@@ -712,6 +712,13 @@ def buscar_usuario(usuario_id):
     return consultar("SELECT * FROM usuarios WHERE id = %s", (usuario_id,), um=True)
 
 
+def emails_dos_alunos(aluno_ids):
+    return consultar(
+        "SELECT aluno_id, email FROM usuarios WHERE aluno_id = ANY(%s)",
+        (list(aluno_ids),),
+    )
+
+
 def listar_professores():
     professores = consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
     for professor in professores:
@@ -981,6 +988,20 @@ def registrar_chamada(disciplina_id, data, presencas):
 
 def listar_aulas(disciplina_id):
     return consultar("SELECT * FROM aulas WHERE disciplina_id = %s ORDER BY data", (disciplina_id,))
+
+
+def aulas_das_disciplinas(disciplina_ids):
+    return consultar(
+        """
+        SELECT a.id, a.disciplina_id, a.data,
+               to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem,
+               EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita
+        FROM aulas a WHERE a.disciplina_id = ANY(%s)
+        ORDER BY a.data, a.hora_inicio NULLS LAST, a.id
+        """,
+        (list(disciplina_ids),),
+    )
 
 
 def presencas_do_dia(disciplina_id, data):
