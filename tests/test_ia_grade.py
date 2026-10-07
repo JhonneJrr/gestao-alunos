@@ -15,7 +15,13 @@ GERAR_REAL = gemini.gerar
 
 
 def horario(dia=2, inicio="08:00", fim="09:40"):
-    return {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim}
+    # Os itens de grade devolvem sala_id (nulo quando nao ha sala).
+    return {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim, "sala_id": None}
+
+
+def ocupado(dia=2, inicio="08:00", fim="09:40", motivo=""):
+    # Horario ocupado do professor: nao tem sala.
+    return {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim, "motivo": motivo}
 
 
 MENSAGENS = [{"papel": "usuario", "texto": "Organize a grade."}]
@@ -119,7 +125,7 @@ def test_assistente_proposta_nomes_contexto_sem_alunos_e_sem_gravar(
     db.matricular(aluno["id"], disciplina_id)
     db.salvar_grade(disciplina_id, [horario(5)])
     aulas = db.listar_aulas(disciplina_id)
-    ocupacao = {**horario(1, "08:00", "12:00"), "motivo": "Outra escola"}
+    ocupacao = ocupado(1, "08:00", "12:00", "Outra escola")
     db.salvar_ocupacoes(professor_a["usuario"]["id"], [ocupacao])
     chamadas = simular_proposta(monkeypatch, [{"disciplina_id": disciplina_id, "itens": [horario()]}])
     resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
@@ -157,7 +163,7 @@ def test_assistente_contexto_professor_sem_nome_preserva_saida(cliente, escola, 
     professor_id = professor_a["usuario"]["id"]
     disciplina_id = professor_a["disciplina"]["id"]
     db.executar("UPDATE usuarios SET nome = NULL WHERE id = %s", (professor_id,))
-    ocupacao = {**horario(1), "motivo": "Outra escola"}
+    ocupacao = ocupado(1, "08:00", "09:40", "Outra escola")
     db.salvar_ocupacoes(professor_id, [ocupacao])
     chamadas = simular_proposta(monkeypatch, [{"disciplina_id": disciplina_id, "itens": [horario()]}])
     resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)

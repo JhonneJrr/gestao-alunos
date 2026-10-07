@@ -520,8 +520,8 @@ def test_grade_segunda_e_quarta_gera_datas_e_horarios_do_semestre(cliente, prof,
     ))
     disciplina = db.inserir_disciplina("Python", 40)
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    segunda = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}
-    quarta = {"dia_semana": 3, "hora_inicio": "10:00", "hora_fim": "11:00"}
+    segunda = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
+    quarta = {"dia_semana": 3, "hora_inicio": "10:00", "hora_fim": "11:00", "sala_id": None}
     dados = {"itens": [quarta, segunda]}
     datas = [hoje + timedelta(days=dias) for dias in range(21)
              if (hoje + timedelta(days=dias)).isoweekday() in (1, 3)]
@@ -552,7 +552,7 @@ def test_grade_respeita_inicio_futuro_e_inclui_fim_do_semestre(cliente, prof, se
     fim = inicio + timedelta(days=7)
     db.executar("UPDATE semestres SET inicio = %s, fim = %s WHERE id = %s", (inicio, fim, semestre["id"]))
     disciplina = db.inserir_disciplina("Python", 40)
-    item = {"dia_semana": inicio.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"}
+    item = {"dia_semana": inicio.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
     resposta = cliente.put(f"/disciplinas/{disciplina['id']}/grade", json={"itens": [item]}, headers=prof)
     assert resposta.status_code == 200
     assert resposta.json() == {"itens": [item], "aulas_geradas": 2}
@@ -569,8 +569,8 @@ def test_remover_dia_preserva_aulas_passadas_com_presenca_e_extras(cliente, prof
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     db.matricular(aluno["id"], disciplina["id"])
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    segunda = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}
-    quarta = {"dia_semana": 3, "hora_inicio": "10:00", "hora_fim": "11:00"}
+    segunda = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
+    quarta = {"dia_semana": 3, "hora_inicio": "10:00", "hora_fim": "11:00", "sala_id": None}
     extra_data = hoje + timedelta(days=(7 - hoje.isoweekday()) % 7)
     extra = db.executar_retornando(
         "INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim) VALUES (%s, %s, %s, %s) RETURNING *",
@@ -632,8 +632,8 @@ def test_grade_ignora_data_com_aula_extra_e_gera_uma_aula_por_dia(cliente, prof,
         (disciplina["id"], hoje, "14:00", "15:00"),
     )
     itens = [
-        {"dia_semana": hoje.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"},
-        {"dia_semana": hoje.isoweekday(), "hora_inicio": "10:00", "hora_fim": "11:00"},
+        {"dia_semana": hoje.isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None},
+        {"dia_semana": hoje.isoweekday(), "hora_inicio": "10:00", "hora_fim": "11:00", "sala_id": None},
     ]
     resposta = cliente.put(f"/disciplinas/{disciplina['id']}/grade", json={"itens": itens}, headers=prof)
     assert resposta.status_code == 200
@@ -659,12 +659,12 @@ def test_grade_ignora_data_com_aula_extra_e_gera_uma_aula_por_dia(cliente, prof,
 def test_grade_api_rejeita_dia_e_horario_invalidos(cliente, prof, dia, inicio, fim):
     disciplina = db.inserir_disciplina("Python", 40)
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    valido = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}
+    valido = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
     salva = cliente.put(caminho, json={"itens": [valido]}, headers=prof)
     assert salva.status_code == 200
     aulas = db.listar_aulas(disciplina["id"])
     assert len(aulas) > 0
-    invalido = {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim}
+    invalido = {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim, "sala_id": None}
     resposta = cliente.put(caminho, json={"itens": [invalido]}, headers=prof)
     assert resposta.status_code == 422
     grade = cliente.get(caminho, headers=prof)
@@ -680,8 +680,8 @@ def test_grade_api_rejeita_dia_e_horario_invalidos(cliente, prof, dia, inicio, f
 def test_grade_api_rejeita_itens_duplicados_pelo_dia_e_inicio(cliente, prof, fim):
     disciplina = db.inserir_disciplina("Python", 40)
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    primeiro = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}
-    segundo = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": fim}
+    primeiro = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
+    segundo = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": fim, "sala_id": None}
     resposta = cliente.put(caminho, json={"itens": [primeiro, segundo]}, headers=prof)
     assert resposta.status_code == 422
     segundo["hora_inicio"] = "08:30"
@@ -694,7 +694,7 @@ def test_grade_api_rejeita_itens_duplicados_pelo_dia_e_inicio(cliente, prof, fim
 def test_grade_semestre_encerrado_bloqueia_put_e_mantem_get(cliente, prof, semestre):
     disciplina = db.inserir_disciplina("Python", 40)
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    item = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}
+    item = {"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
     inicial = cliente.put(caminho, json={"itens": [item]}, headers=prof)
     assert inicial.status_code == 200
     aulas = db.listar_aulas(disciplina["id"])
@@ -735,7 +735,7 @@ def test_grade_aluno_le_mas_so_professor_escreve(cliente, prof, criar_aluno_loga
     disciplina = db.inserir_disciplina("Python", 40)
     db.matricular(aluno["id"], disciplina["id"])
     caminho = f"/disciplinas/{disciplina['id']}/grade"
-    item = {"dia_semana": 7, "hora_inicio": "08:00", "hora_fim": "09:00"}
+    item = {"dia_semana": 7, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}
     dados = {"itens": [item]}
     resposta = cliente.put(caminho, json=dados, headers=aluno_headers)
     assert resposta.status_code == 403

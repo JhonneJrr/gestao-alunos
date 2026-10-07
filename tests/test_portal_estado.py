@@ -124,9 +124,9 @@ def test_escola_recebe_todos_os_dados_e_metricas(cliente, escola, professor_a, p
     assert all(a["semestre_historico"] is None for a in corpo["alunos"])
     assert {d["id"] for d in corpo["disciplinas"]} == {c["da"], c["db"]}
     assert corpo["disciplinas"][0]["grade"] == [
-        {"dia_semana": 2, "hora_inicio": "08:00", "hora_fim": "09:00"},
-        {"dia_semana": 2, "hora_inicio": "09:00", "hora_fim": "10:00"},
-        {"dia_semana": 5, "hora_inicio": "10:00", "hora_fim": "11:00"},
+        {"dia_semana": 2, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None},
+        {"dia_semana": 2, "hora_inicio": "09:00", "hora_fim": "10:00", "sala_id": None},
+        {"dia_semana": 5, "hora_inicio": "10:00", "hora_fim": "11:00", "sala_id": None},
     ]
     assert len(corpo["matriculas"]) == 4
     assert {a["id"] for a in corpo["avaliacoes"]} == {c[k]["id"] for k in ("av_a", "av_b", "pendente")}

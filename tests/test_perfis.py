@@ -306,8 +306,8 @@ def test_leitura_de_disciplina_exige_escopo(cliente, escola, professor_a, profes
     disciplina_b = professor_b["disciplina"]["id"]
     db.matricular(aluno_a["id"], disciplina_a)
     db.matricular(aluno_b["id"], disciplina_b)
-    grade_a = [{"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00"}]
-    grade_b = [{"dia_semana": 2, "hora_inicio": "09:00", "hora_fim": "10:00"}]
+    grade_a = [{"dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "09:00", "sala_id": None}]
+    grade_b = [{"dia_semana": 2, "hora_inicio": "09:00", "hora_fim": "10:00", "sala_id": None}]
     db.salvar_grade(disciplina_a, grade_a)
     db.salvar_grade(disciplina_b, grade_b)
     for professor, propria, outra, aluno, grade in (
@@ -815,7 +815,8 @@ def test_aluno_compartilhado_conteudo_limitado_ao_professor(cliente, escola, pro
         elif recurso == "disciplinas":
             assert resposta.json() == [
                 {"id": d["id"], "nome": d["nome"], "carga_horaria": 40,
-                 "professor_id": d["professor_id"], "professor_nome": d["professor_nome"]}
+                 "professor_id": d["professor_id"], "professor_nome": d["professor_nome"],
+                 "turma_id": None, "sala_id": None, "turma_nome": None, "sala_nome": None}
                 for d in disciplinas
             ]
         else:

@@ -34,8 +34,7 @@ CREATE TABLE IF NOT EXISTS disciplinas (
     id            SERIAL PRIMARY KEY,
     nome          VARCHAR(100) NOT NULL,
     carga_horaria INTEGER NOT NULL,
-    semestre_id   INTEGER REFERENCES semestres(id),
-    UNIQUE (semestre_id, nome)
+    semestre_id   INTEGER REFERENCES semestres(id)
 );
 
 CREATE TABLE IF NOT EXISTS grade (
@@ -76,6 +75,32 @@ CREATE TABLE IF NOT EXISTS usuarios (
 
 ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
 professor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL;
+
+-- Turmas e salas da escola (a turma do aluno vem das disciplinas em que ele esta matriculado).
+CREATE TABLE IF NOT EXISTS turmas (
+    id   SERIAL PRIMARY KEY,
+    nome VARCHAR(40) NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS salas (
+    id   SERIAL PRIMARY KEY,
+    nome VARCHAR(60) NOT NULL UNIQUE
+);
+
+-- Nome repetido sem diferenciar maiusculas.
+CREATE UNIQUE INDEX IF NOT EXISTS turmas_nome_minusculo ON turmas (lower(nome));
+CREATE UNIQUE INDEX IF NOT EXISTS salas_nome_minusculo ON salas (lower(nome));
+
+ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
+turma_id INTEGER NULL REFERENCES turmas(id) ON DELETE SET NULL;
+ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
+sala_id INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL;
+ALTER TABLE grade ADD COLUMN IF NOT EXISTS
+sala_id INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL;
+
+-- Mesmo nome so se repete em turmas diferentes; turma nula conta como um valor so.
+CREATE UNIQUE INDEX IF NOT EXISTS disciplinas_semestre_turma_nome
+ON disciplinas (semestre_id, COALESCE(turma_id, 0), nome);
 
 CREATE TABLE IF NOT EXISTS professor_ocupacoes (
     id SERIAL PRIMARY KEY,
@@ -127,4 +152,47 @@ CREATE TABLE IF NOT EXISTS avisos (
     data     DATE NOT NULL,
     disciplina_id INTEGER NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
     autor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL
+);
+
+-- Calendario da escola: provas, entregas, feriados, bimestres...
+CREATE TABLE IF NOT EXISTS eventos (
+    id            SERIAL PRIMARY KEY,
+    tipo          VARCHAR(20) NOT NULL CHECK (tipo IN
+                  ('prova','entrega','evento','gincana','reuniao','conselho','feriado','bimestre')),
+    titulo        VARCHAR(120) NOT NULL,
+    data          DATE NOT NULL,
+    fim           DATE NULL,                 -- NULL = um dia so
+    hora_inicio   TIME NULL,
+    hora_fim      TIME NULL,                 -- os dois horarios juntos ou nenhum
+    todas_turmas  BOOLEAN NOT NULL DEFAULT TRUE,
+    disciplina_id INTEGER NULL REFERENCES disciplinas(id) ON DELETE SET NULL,
+    descricao     VARCHAR(500) NOT NULL DEFAULT ''
+);
+
+-- Quando todas_turmas e falso, as turmas do evento ficam aqui.
+CREATE TABLE IF NOT EXISTS eventos_turmas (
+    evento_id INTEGER NOT NULL REFERENCES eventos(id) ON DELETE CASCADE,
+    turma_id  INTEGER NOT NULL REFERENCES turmas(id)  ON DELETE CASCADE,
+    PRIMARY KEY (evento_id, turma_id)
+);
+
+-- Pedidos de aula extra: o professor pede, a escola aprova, recusa ou sugere outro horario.
+CREATE TABLE IF NOT EXISTS pedidos_aula (
+    id              SERIAL PRIMARY KEY,
+    professor_id    INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+    disciplina_id   INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+    data            DATE NOT NULL,
+    hora_inicio     TIME NOT NULL,
+    hora_fim        TIME NOT NULL CHECK (hora_fim > hora_inicio),
+    sala_id         INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL,
+    motivo          VARCHAR(300) NOT NULL,
+    status          VARCHAR(10) NOT NULL DEFAULT 'pendente'
+                    CHECK (status IN ('pendente','aprovada','recusada','sugestao')),
+    resposta        VARCHAR(300) NOT NULL DEFAULT '',
+    sug_data        DATE NULL,
+    sug_hora_inicio TIME NULL,
+    sug_hora_fim    TIME NULL,
+    sug_sala_id     INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL,
+    aula_id         INTEGER NULL REFERENCES aulas(id) ON DELETE SET NULL,   -- aula extra criada na aprovacao
+    criado_em       TIMESTAMP NOT NULL DEFAULT now()
 );

@@ -31,6 +31,7 @@ from routers import agenda as rota_agenda
 from routers import professores as rota_professores
 from routers import portal as rota_portal
 from routers import ia as rota_ia
+from routers import turmas_salas as rota_turmas_salas
 from routers.semestres import exigir_semestre_aberto
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
@@ -53,6 +54,7 @@ app.include_router(rota_agenda.router)
 app.include_router(rota_professores.router)
 app.include_router(rota_portal.router)
 app.include_router(rota_ia.router)
+app.include_router(rota_turmas_salas.router)
 
 professor = [Depends(auth.exige_escola)]
 equipe = [Depends(auth.exige_equipe)]
@@ -172,12 +174,23 @@ def validar_professor(professor_id):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Usuário não é professor")
 
 
+def validar_turma_e_sala(turma_id, sala_id):
+    if turma_id is not None and not db.turma_existe(turma_id):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="turma_id não encontrada")
+    if sala_id is not None and not db.sala_existe(sala_id):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="sala_id não encontrada")
+
+
 @app.post("/disciplinas", response_model=DisciplinaSaida, status_code=status.HTTP_201_CREATED, dependencies=professor)
 def criar_disciplina(disciplina: DisciplinaEntrada):
     if disciplina.professor_id is not None:
         validar_professor(disciplina.professor_id)
+    validar_turma_e_sala(disciplina.turma_id, disciplina.sala_id)
     try:
-        return db.inserir_disciplina(disciplina.nome, disciplina.carga_horaria, disciplina.professor_id)
+        return db.inserir_disciplina(
+            disciplina.nome, disciplina.carga_horaria, disciplina.professor_id,
+            disciplina.turma_id, disciplina.sala_id,
+        )
     except UniqueViolation:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
     except ValueError as erro:
@@ -201,6 +214,7 @@ def alunos_da_disciplina(disciplina_id: int, usuario=Depends(auth.exige_equipe))
 @app.patch("/disciplinas/{disciplina_id}", response_model=DisciplinaSaida, dependencies=professor)
 def atualizar_disciplina(disciplina_id: int, disciplina: DisciplinaAtualizacao):
     exigir_semestre_aberto(disciplina_id)
+    validar_turma_e_sala(disciplina.turma_id, disciplina.sala_id)
     if disciplina.professor_id is not None:
         validar_professor(disciplina.professor_id)
         atual = db.buscar_disciplina(disciplina_id)

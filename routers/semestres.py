@@ -87,6 +87,9 @@ def salvar_grade(disciplina_id: int, dados: GradeEntrada):
     exigir_semestre_aberto(disciplina_id)
     disciplina = db.buscar_disciplina(disciplina_id)
     itens = [item.model_dump() for item in dados.itens]
+    for sala_id in {item["sala_id"] for item in itens if item["sala_id"] is not None}:
+        if not db.sala_existe(sala_id):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="sala_id não encontrada")
     if disciplina["professor_id"] is not None:
         professor_id = disciplina["professor_id"]
         choque = regras.choque_grade(

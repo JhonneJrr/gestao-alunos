@@ -73,6 +73,8 @@ class DisciplinaEntrada(BaseModel):
     nome: str = Field(min_length=1, max_length=100)
     carga_horaria: int = Field(gt=0)
     professor_id: Optional[int] = None
+    turma_id: Optional[int] = None
+    sala_id: Optional[int] = None
 
     @field_validator("professor_id")
     @classmethod
@@ -86,6 +88,8 @@ class DisciplinaAtualizacao(BaseModel):
     nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
     carga_horaria: Optional[int] = Field(default=None, gt=0)
     professor_id: Optional[int] = None
+    turma_id: Optional[int] = None
+    sala_id: Optional[int] = None
 
     @model_validator(mode="after")
     def validar_campos(self):
@@ -107,6 +111,42 @@ class DisciplinaAninhada(BaseModel):
 class DisciplinaSaida(DisciplinaAninhada):
     professor_id: Optional[int] = None
     professor_nome: Optional[str] = None
+    turma_id: Optional[int] = None
+    sala_id: Optional[int] = None
+    turma_nome: Optional[str] = None
+    sala_nome: Optional[str] = None
+
+
+# --------------------------------------------------------------------------
+# TURMAS E SALAS
+# --------------------------------------------------------------------------
+
+class TurmaEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=40)
+
+    @field_validator("nome", mode="before")
+    @classmethod
+    def tirar_espacos(cls, nome):
+        return nome.strip() if isinstance(nome, str) else nome
+
+
+class SalaEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=60)
+
+    @field_validator("nome", mode="before")
+    @classmethod
+    def tirar_espacos(cls, nome):
+        return nome.strip() if isinstance(nome, str) else nome
+
+
+class TurmaSaida(BaseModel):
+    id: int
+    nome: str
+
+
+class SalaSaida(BaseModel):
+    id: int
+    nome: str
 
 
 class ProfessorEntrada(BaseModel):
@@ -189,6 +229,7 @@ class GradeItem(BaseModel):
     dia_semana: int = Field(ge=1, le=7)
     hora_inicio: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     hora_fim: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    sala_id: Optional[int] = None
 
     @model_validator(mode="after")
     def validar_horarios(self):

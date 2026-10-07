@@ -13,6 +13,11 @@ def horario(dia=2, inicio="08:00", fim="09:40"):
     return {"dia_semana": dia, "hora_inicio": inicio, "hora_fim": fim}
 
 
+def grade(itens):
+    # A grade devolve sala_id em cada item (nulo quando nao ha sala).
+    return [{**item, "sala_id": None} for item in itens]
+
+
 @pytest.mark.parametrize("metodo", ["GET", "PUT"])
 def test_ocupacoes_permissoes(cliente, escola, professor_a, professor_b, criar_aluno_logado, metodo):
     _, aluno_headers = criar_aluno_logado()
@@ -104,7 +109,7 @@ def test_ocupacoes_choque_com_grade_da_409_sem_gravar(cliente, escola, professor
     disciplina_id = professor_a["disciplina"]["id"]
     caminho_grade = f"/disciplinas/{disciplina_id}/grade"
     salva = cliente.put(caminho_grade, json={"itens": [horario()]}, headers=escola)
-    assert salva.status_code == 200 and salva.json()["itens"] == [horario()]
+    assert salva.status_code == 200 and salva.json()["itens"] == grade([horario()])
     aulas = db.listar_aulas(disciplina_id)
     caminho = f"/professores/{professor_a['usuario']['id']}/ocupacoes"
     anterior = {**horario(5), "motivo": "Reunião"}
@@ -114,7 +119,7 @@ def test_ocupacoes_choque_com_grade_da_409_sem_gravar(cliente, escola, professor
     assert resposta.status_code == 409
     assert resposta.json() == {"detail": "Professor A já dá Disciplina A neste horário (terça, 08:00–09:40)."}
     assert db.listar_ocupacoes(professor_a["usuario"]["id"]) == [anterior]
-    assert db.listar_grade(disciplina_id) == [horario()]
+    assert db.listar_grade(disciplina_id) == grade([horario()])
     assert db.listar_aulas(disciplina_id) == aulas
     encosta = {**horario(inicio="09:40", fim="10:00"), "motivo": ""}
     resposta = cliente.put(caminho, json={"itens": [encosta]}, headers=escola)
@@ -185,41 +190,41 @@ def test_grade_choque_com_ocupacao_preserva_grade_e_aulas(cliente, escola, profe
     caminho = f"/disciplinas/{professor_a['disciplina']['id']}/grade"
     anterior = horario(5)
     salva = cliente.put(caminho, json={"itens": [anterior]}, headers=escola)
-    assert salva.status_code == 200 and salva.json()["itens"] == [anterior]
+    assert salva.status_code == 200 and salva.json()["itens"] == grade([anterior])
     aulas = db.listar_aulas(professor_a["disciplina"]["id"])
     resposta = cliente.put(caminho, json={"itens": [horario(inicio="09:00", fim="10:00")]}, headers=escola)
     assert resposta.status_code == 409 and resposta.json() == {"detail": mensagem}
-    assert db.listar_grade(professor_a["disciplina"]["id"]) == [anterior]
+    assert db.listar_grade(professor_a["disciplina"]["id"]) == grade([anterior])
     assert db.listar_aulas(professor_a["disciplina"]["id"]) == aulas
     for encosta in (horario(inicio="07:00", fim="08:00"), horario(inicio="09:40", fim="10:00")):
         resposta = cliente.put(caminho, json={"itens": [encosta]}, headers=escola)
-        assert resposta.status_code == 200 and resposta.json()["itens"] == [encosta]
+        assert resposta.status_code == 200 and resposta.json()["itens"] == grade([encosta])
 
 
 def test_grade_choque_com_mesmo_professor_e_aceita_professor_diferente(cliente, escola, professor_a, professor_b):
     caminho = f"/disciplinas/{professor_a['disciplina']['id']}/grade"
     salva = cliente.put(caminho, json={"itens": [horario()]}, headers=escola)
-    assert salva.status_code == 200 and salva.json()["itens"] == [horario()]
+    assert salva.status_code == 200 and salva.json()["itens"] == grade([horario()])
     outra = db.inserir_disciplina("Redes", 40, professor_a["usuario"]["id"])
     caminho_outra = f"/disciplinas/{outra['id']}/grade"
     anterior = horario(5)
     salva = cliente.put(caminho_outra, json={"itens": [anterior]}, headers=escola)
-    assert salva.status_code == 200 and salva.json()["itens"] == [anterior]
+    assert salva.status_code == 200 and salva.json()["itens"] == grade([anterior])
     aulas = db.listar_aulas(outra["id"])
     resposta = cliente.put(caminho_outra, json={"itens": [horario(inicio="09:00", fim="10:00")]}, headers=escola)
     assert resposta.status_code == 409
     assert resposta.json() == {"detail": "Professor A já dá Disciplina A neste horário (terça, 08:00–09:40)."}
-    assert db.listar_grade(outra["id"]) == [anterior]
+    assert db.listar_grade(outra["id"]) == grade([anterior])
     assert db.listar_aulas(outra["id"]) == aulas
     encosta = horario(inicio="09:40", fim="10:00")
     resposta = cliente.put(caminho_outra, json={"itens": [encosta]}, headers=escola)
-    assert resposta.status_code == 200 and resposta.json()["itens"] == [encosta]
+    assert resposta.status_code == 200 and resposta.json()["itens"] == grade([encosta])
     resposta = cliente.put(
         f"/disciplinas/{professor_b['disciplina']['id']}/grade", json={"itens": [horario()]}, headers=escola,
     )
-    assert resposta.status_code == 200 and resposta.json()["itens"] == [horario()]
+    assert resposta.status_code == 200 and resposta.json()["itens"] == grade([horario()])
     repetida = cliente.put(caminho, json={"itens": [horario()]}, headers=escola)
-    assert repetida.status_code == 200 and repetida.json()["itens"] == [horario()]
+    assert repetida.status_code == 200 and repetida.json()["itens"] == grade([horario()])
 
 
 @pytest.mark.parametrize("fonte, mensagem", [
@@ -229,7 +234,7 @@ def test_grade_choque_com_mesmo_professor_e_aceita_professor_diferente(cliente, 
 def test_patch_professor_choque_nao_grava_nenhum_campo(cliente, escola, professor_a, professor_b, fonte, mensagem):
     disciplina_id = professor_a["disciplina"]["id"]
     salva = cliente.put(f"/disciplinas/{disciplina_id}/grade", json={"itens": [horario()]}, headers=escola)
-    assert salva.status_code == 200 and salva.json()["itens"] == [horario()]
+    assert salva.status_code == 200 and salva.json()["itens"] == grade([horario()])
     if fonte == "ocupacao":
         db.salvar_ocupacoes(professor_b["usuario"]["id"], [{**horario(), "motivo": "Outra escola"}])
     else:
@@ -241,7 +246,7 @@ def test_patch_professor_choque_nao_grava_nenhum_campo(cliente, escola, professo
     resposta = cliente.patch(caminho, json=dados, headers=escola)
     assert resposta.status_code == 409 and resposta.json() == {"detail": mensagem}
     assert db.buscar_disciplina(disciplina_id) == anterior
-    assert db.listar_grade(disciplina_id) == [horario()]
+    assert db.listar_grade(disciplina_id) == grade([horario()])
     assert db.listar_aulas(disciplina_id) == aulas
     removido = cliente.patch(caminho, json={"professor_id": None}, headers=escola)
     assert removido.status_code == 200 and removido.json()["professor_id"] is None
@@ -256,7 +261,7 @@ def test_patch_professor_choque_nao_grava_nenhum_campo(cliente, escola, professo
 
 def test_choque_so_considera_disciplinas_do_mesmo_semestre(cliente, escola, professor_a, semestre):
     db.salvar_grade(professor_a["disciplina"]["id"], [horario()])
-    assert db.listar_grade(professor_a["disciplina"]["id"]) == [horario()]
+    assert db.listar_grade(professor_a["disciplina"]["id"]) == grade([horario()])
     db.encerrar_semestre(semestre["id"])
     caminho = f"/professores/{professor_a['usuario']['id']}/ocupacoes"
     ocupacao = {**horario(), "motivo": "Outra escola"}
@@ -270,12 +275,12 @@ def test_choque_so_considera_disciplinas_do_mesmo_semestre(cliente, escola, prof
     assert resposta.status_code == 200 and resposta.json() == []
     nova = db.inserir_disciplina("Redes", 40, professor_a["usuario"]["id"])
     resposta = cliente.put(f"/disciplinas/{nova['id']}/grade", json={"itens": [horario()]}, headers=escola)
-    assert resposta.status_code == 200 and resposta.json()["itens"] == [horario()]
+    assert resposta.status_code == 200 and resposta.json()["itens"] == grade([horario()])
     sem_professor = db.inserir_disciplina("Sem professor", 40)
     resposta = cliente.put(f"/disciplinas/{sem_professor['id']}/grade", json={"itens": [horario()]}, headers=escola)
-    assert resposta.status_code == 200 and resposta.json()["itens"] == [horario()]
+    assert resposta.status_code == 200 and resposta.json()["itens"] == grade([horario()])
     resposta = cliente.put(f"/disciplinas/{nova['id']}/grade", json={"itens": []}, headers=escola)
-    assert resposta.status_code == 200 and resposta.json()["itens"] == []
+    assert resposta.status_code == 200 and resposta.json()["itens"] == grade([])
     resposta = cliente.patch(
         f"/disciplinas/{sem_professor['id']}", json={"professor_id": professor_a["usuario"]["id"]}, headers=escola,
     )

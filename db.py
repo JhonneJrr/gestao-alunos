@@ -184,8 +184,7 @@ def criar_tabelas():
             id            SERIAL PRIMARY KEY,
             nome          VARCHAR(100) NOT NULL,
             carga_horaria INTEGER NOT NULL,
-            semestre_id   INTEGER REFERENCES semestres(id),
-            UNIQUE (semestre_id, nome)
+            semestre_id   INTEGER REFERENCES semestres(id)
         )
     """)
 
@@ -288,15 +287,8 @@ def criar_tabelas():
         cursor.execute(sql.SQL("ALTER TABLE disciplinas DROP CONSTRAINT {}").format(
             sql.Identifier(constraint["conname"])
         ))
-    cursor.execute("""
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'disciplinas'::regclass AND conname = 'disciplinas_semestre_id_nome_key'
-    """)
-    if cursor.fetchone() is None:
-        cursor.execute("""
-            ALTER TABLE disciplinas ADD CONSTRAINT disciplinas_semestre_id_nome_key
-            UNIQUE (semestre_id, nome)
-        """)
+    # A unicidade (semestre_id, nome) passou a incluir a turma: ver o indice mais abaixo.
+    cursor.execute("ALTER TABLE disciplinas DROP CONSTRAINT IF EXISTS disciplinas_semestre_id_nome_key")
 
     cursor.execute("""
         ALTER TABLE aulas
@@ -336,6 +328,81 @@ def criar_tabelas():
         ALTER TABLE avisos
         ADD COLUMN IF NOT EXISTS disciplina_id INTEGER NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
         ADD COLUMN IF NOT EXISTS autor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS turmas (
+            id   SERIAL PRIMARY KEY,
+            nome VARCHAR(40) NOT NULL UNIQUE
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS salas (
+            id   SERIAL PRIMARY KEY,
+            nome VARCHAR(60) NOT NULL UNIQUE
+        )
+    """)
+    # Nome repetido sem diferenciar maiusculas ("1º a" e "1º A" sao a mesma turma).
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS turmas_nome_minusculo ON turmas (lower(nome))")
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS salas_nome_minusculo ON salas (lower(nome))")
+    cursor.execute("""
+        ALTER TABLE disciplinas
+        ADD COLUMN IF NOT EXISTS turma_id INTEGER NULL REFERENCES turmas(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS sala_id  INTEGER NULL REFERENCES salas(id)  ON DELETE SET NULL
+    """)
+    cursor.execute("""
+        ALTER TABLE grade ADD COLUMN IF NOT EXISTS
+        sala_id INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL
+    """)
+    # turma_id nulo conta como um valor so: duas disciplinas sem turma nao repetem o nome.
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS disciplinas_semestre_turma_nome
+        ON disciplinas (semestre_id, COALESCE(turma_id, 0), nome)
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS eventos (
+            id            SERIAL PRIMARY KEY,
+            tipo          VARCHAR(20) NOT NULL CHECK (tipo IN
+                          ('prova','entrega','evento','gincana','reuniao','conselho','feriado','bimestre')),
+            titulo        VARCHAR(120) NOT NULL,
+            data          DATE NOT NULL,
+            fim           DATE NULL,
+            hora_inicio   TIME NULL,
+            hora_fim      TIME NULL,
+            todas_turmas  BOOLEAN NOT NULL DEFAULT TRUE,
+            disciplina_id INTEGER NULL REFERENCES disciplinas(id) ON DELETE SET NULL,
+            descricao     VARCHAR(500) NOT NULL DEFAULT ''
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS eventos_turmas (
+            evento_id INTEGER NOT NULL REFERENCES eventos(id) ON DELETE CASCADE,
+            turma_id  INTEGER NOT NULL REFERENCES turmas(id)  ON DELETE CASCADE,
+            PRIMARY KEY (evento_id, turma_id)
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pedidos_aula (
+            id              SERIAL PRIMARY KEY,
+            professor_id    INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+            disciplina_id   INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,
+            data            DATE NOT NULL,
+            hora_inicio     TIME NOT NULL,
+            hora_fim        TIME NOT NULL CHECK (hora_fim > hora_inicio),
+            sala_id         INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL,
+            motivo          VARCHAR(300) NOT NULL,
+            status          VARCHAR(10) NOT NULL DEFAULT 'pendente'
+                            CHECK (status IN ('pendente','aprovada','recusada','sugestao')),
+            resposta        VARCHAR(300) NOT NULL DEFAULT '',
+            sug_data        DATE NULL,
+            sug_hora_inicio TIME NULL,
+            sug_hora_fim    TIME NULL,
+            sug_sala_id     INTEGER NULL REFERENCES salas(id) ON DELETE SET NULL,
+            aula_id         INTEGER NULL REFERENCES aulas(id) ON DELETE SET NULL,
+            criado_em       TIMESTAMP NOT NULL DEFAULT now()
+        )
     """)
 
     cursor.execute("SELECT 1 FROM disciplinas WHERE semestre_id IS NULL LIMIT 1")
@@ -416,7 +483,7 @@ def listar_grade(disciplina_id):
     return consultar(
         """
         SELECT dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(hora_fim, 'HH24:MI') AS hora_fim
+               to_char(hora_fim, 'HH24:MI') AS hora_fim, sala_id
         FROM grade WHERE disciplina_id = %s ORDER BY dia_semana, hora_inicio
         """,
         (disciplina_id,),
@@ -458,8 +525,9 @@ def salvar_grade(disciplina_id, itens):
         itens = sorted(itens, key=lambda item: (item["dia_semana"], item["hora_inicio"]))
         for item in itens:
             cursor.execute(
-                "INSERT INTO grade (disciplina_id, dia_semana, hora_inicio, hora_fim) VALUES (%s, %s, %s, %s)",
-                (disciplina_id, item["dia_semana"], item["hora_inicio"], item["hora_fim"]),
+                """INSERT INTO grade (disciplina_id, dia_semana, hora_inicio, hora_fim, sala_id)
+                   VALUES (%s, %s, %s, %s, %s)""",
+                (disciplina_id, item["dia_semana"], item["hora_inicio"], item["hora_fim"], item.get("sala_id")),
             )
         hoje = date.today()
         cursor.execute(
@@ -627,7 +695,7 @@ def professor_da_disciplina(disciplina_id):
     return disciplina["professor_id"] if disciplina is not None else None
 
 
-def inserir_disciplina(nome, carga_horaria, professor_id=None):
+def inserir_disciplina(nome, carga_horaria, professor_id=None, turma_id=None, sala_id=None):
     ativo = semestre_ativo()
     if ativo is None:
         raise ValueError("Crie um semestre antes")
@@ -636,11 +704,13 @@ def inserir_disciplina(nome, carga_horaria, professor_id=None):
         cursor = conexao.cursor()
         cursor.execute(
             """
-            INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id)
-            VALUES (%s, %s, %s, %s)
-            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome
+            INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id, turma_id, sala_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome,
+                      (SELECT nome FROM turmas WHERE id = disciplinas.turma_id) AS turma_nome,
+                      (SELECT nome FROM salas WHERE id = disciplinas.sala_id) AS sala_nome
             """,
-            (nome, carga_horaria, ativo["id"], professor_id),
+            (nome, carga_horaria, ativo["id"], professor_id, turma_id, sala_id),
         )
         disciplina = cursor.fetchone()
         conexao.commit()
@@ -663,8 +733,11 @@ def listar_disciplinas(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id
         condicoes.append("nome ILIKE %s")
         valores.append(f"%{q}%")
     return listar_paginado(
-        """(SELECT d.*, u.nome AS professor_nome FROM disciplinas d
-            LEFT JOIN usuarios u ON u.id = d.professor_id) AS disciplinas""",
+        """(SELECT d.*, u.nome AS professor_nome, t.nome AS turma_nome, sa.nome AS sala_nome
+            FROM disciplinas d
+            LEFT JOIN usuarios u ON u.id = d.professor_id
+            LEFT JOIN turmas t ON t.id = d.turma_id
+            LEFT JOIN salas sa ON sa.id = d.sala_id) AS disciplinas""",
         condicoes, valores, "id", pagina, tamanho,
     )
 
@@ -686,7 +759,9 @@ def atualizar_disciplina(disciplina_id, **campos):
     colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
     return executar_retornando(
         f"""UPDATE disciplinas SET {colunas} WHERE id = %s
-            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome""",
+            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome,
+                      (SELECT nome FROM turmas WHERE id = disciplinas.turma_id) AS turma_nome,
+                      (SELECT nome FROM salas WHERE id = disciplinas.sala_id) AS sala_nome""",
         tuple(campos.values()) + (disciplina_id,),
     )
 
@@ -705,6 +780,34 @@ def excluir_disciplina(disciplina_id):
         return excluido
     finally:
         conexao.close()
+
+
+# --------------------------------------------------------------------------
+# TURMAS E SALAS
+# --------------------------------------------------------------------------
+
+def listar_turmas():
+    return consultar("SELECT id, nome FROM turmas ORDER BY nome")
+
+
+def inserir_turma(nome):
+    return executar_retornando("INSERT INTO turmas (nome) VALUES (%s) RETURNING id, nome", (nome,))
+
+
+def turma_existe(turma_id):
+    return consultar("SELECT 1 AS ok FROM turmas WHERE id = %s", (turma_id,), um=True) is not None
+
+
+def listar_salas():
+    return consultar("SELECT id, nome FROM salas ORDER BY nome")
+
+
+def inserir_sala(nome):
+    return executar_retornando("INSERT INTO salas (nome) VALUES (%s) RETURNING id, nome", (nome,))
+
+
+def sala_existe(sala_id):
+    return consultar("SELECT 1 AS ok FROM salas WHERE id = %s", (sala_id,), um=True) is not None
 
 
 # --------------------------------------------------------------------------
@@ -782,9 +885,12 @@ def disciplinas_do_aluno(aluno_id, professor_id=None):
     cursor = conexao.cursor()
     cursor.execute(
         """
-        SELECT disciplinas.*, usuarios.nome AS professor_nome
+        SELECT disciplinas.*, usuarios.nome AS professor_nome,
+               turmas.nome AS turma_nome, salas.nome AS sala_nome
         FROM disciplinas
         LEFT JOIN usuarios ON usuarios.id = disciplinas.professor_id
+        LEFT JOIN turmas ON turmas.id = disciplinas.turma_id
+        LEFT JOIN salas ON salas.id = disciplinas.sala_id
         JOIN matriculas ON matriculas.disciplina_id = disciplinas.id
         WHERE matriculas.aluno_id = %s
           AND (%s IS NULL OR disciplinas.professor_id = %s)
