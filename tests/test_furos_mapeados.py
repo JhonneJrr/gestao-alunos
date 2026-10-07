@@ -369,7 +369,7 @@ def test_furo_7_9_corrigir_nome_e_peso_da_avaliacao_preserva_as_notas(cliente, c
     assert depois[0]["notas"][0]["valor"] == 6  # a nota continua
 
 
-@pytest.mark.xfail(strict=True, reason="furo 7.10 do mapa: PATCH /alunos aceita media manual e grava, divergindo do boletim")
+# furo 7.10 corrigido pela att 3: a media deixou de ser editavel, entao o teste agora passa de verdade.
 def test_furo_7_10_media_manual_do_aluno_nao_e_gravada(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]
