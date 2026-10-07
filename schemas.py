@@ -737,3 +737,7 @@ class PortalEstadoSaida(BaseModel):
     aulas: List[PortalAulaSaida]
     avisos: List[PortalAvisoSaida]
     metricas: List[PortalMetricaSaida]
+    turmas: List[TurmaSaida]
+    salas: List[SalaSaida]
+    eventos: List[EventoSaida]
+    pedidos: List[PedidoSaida]

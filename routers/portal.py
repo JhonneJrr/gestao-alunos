@@ -31,6 +31,8 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
             "semestres_encerrados": [], "professores": [], "alunos": [],
             "disciplinas": [], "matriculas": [], "avaliacoes": [], "notas": [],
             "aulas": [], "avisos": [], "metricas": [],
+            "turmas": db.listar_turmas(), "salas": db.listar_salas(),
+            "eventos": db.listar_eventos(usuario), "pedidos": db.listar_pedidos(usuario),
         }
 
     pagina = db.listar_disciplinas(professor_id=professor_id, aluno_id=aluno_id)
@@ -124,4 +126,6 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         "alunos": alunos, "disciplinas": disciplinas, "matriculas": matriculas,
         "avaliacoes": avaliacoes, "notas": notas, "aulas": aulas,
         "avisos": avisos, "metricas": metricas,
+        "turmas": db.listar_turmas(), "salas": db.listar_salas(),
+        "eventos": db.listar_eventos(usuario), "pedidos": db.listar_pedidos(usuario),
     }

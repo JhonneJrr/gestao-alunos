@@ -406,3 +406,133 @@ def test_estado_exige_token(cliente, escola):
     resposta = cliente.get("/portal/estado")
     assert resposta.status_code == 401
     assert resposta.json() == {"detail": "Não autenticado"}
+
+
+# ---------------------------------------------------------------------------
+# turmas, salas, eventos e pedidos no estado do portal
+# ---------------------------------------------------------------------------
+
+def evento_do_portal(titulo, turma_ids=None, data="2026-10-13"):
+    return {
+        "tipo": "prova", "titulo": titulo, "data": date.fromisoformat(data), "fim": None, "hora_inicio": None,
+        "hora_fim": None, "todas_turmas": turma_ids is None, "turma_ids": turma_ids or [],
+        "disciplina_id": None, "descricao": "",
+    }
+
+
+@pytest.fixture
+def agenda_escolar(professor_a, professor_b, criar_aluno_logado):
+    turma_1, turma_2 = db.inserir_turma("1º A"), db.inserir_turma("2º A")
+    sala_1, sala_2 = db.inserir_sala("Sala 101"), db.inserir_sala("Sala 102")
+    da, db_id = professor_a["disciplina"]["id"], professor_b["disciplina"]["id"]
+    db.atualizar_disciplina(da, turma_id=turma_1["id"], sala_id=sala_1["id"])
+    db.atualizar_disciplina(db_id, turma_id=turma_2["id"], sala_id=sala_2["id"])
+    db.salvar_grade(da, [{"dia_semana": 2, "hora_inicio": "08:00", "hora_fim": "09:40", "sala_id": sala_2["id"]}])
+    aluno, aluno_headers = criar_aluno_logado()
+    db.matricular(aluno["id"], da)
+    eventos = {
+        "geral": db.salvar_evento(evento_do_portal("Geral")),
+        "t1": db.salvar_evento(evento_do_portal("Turma 1", [turma_1["id"]])),
+        "t2": db.salvar_evento(evento_do_portal("Turma 2", [turma_2["id"]])),
+    }
+    hoje = date.today()
+    pedidos = {
+        "pendente": db.inserir_pedido(professor_a["usuario"]["id"], da, hoje + timedelta(days=10), "13:30", "15:10", sala_1["id"], "Reposição."),
+        "de_b": db.inserir_pedido(professor_b["usuario"]["id"], db_id, hoje + timedelta(days=11), "13:30", "15:10", sala_2["id"], "Revisão."),
+    }
+    aprovado = db.inserir_pedido(professor_a["usuario"]["id"], da, hoje + timedelta(days=12), "13:30", "15:10", sala_1["id"], "Extra.")
+    pedidos["aprovado"] = db.aprovar_pedido(aprovado["id"], "pendente")
+    return {
+        "turmas": (turma_1, turma_2), "salas": (sala_1, sala_2), "eventos": eventos, "pedidos": pedidos,
+        "a": professor_a["headers"], "b": professor_b["headers"], "aluno": aluno_headers,
+    }
+
+
+def test_estado_traz_turmas_salas_eventos_e_pedidos_por_perfil(cliente, escola, agenda_escolar):
+    m = agenda_escolar
+    turmas = [{"id": t["id"], "nome": t["nome"]} for t in m["turmas"]]
+    salas = [{"id": s["id"], "nome": s["nome"]} for s in m["salas"]]
+    esperado = {
+        "escola": ({"geral", "t1", "t2"}, {"pendente", "de_b", "aprovado"}),
+        "a": ({"geral", "t1"}, {"pendente", "aprovado"}),
+        "b": ({"geral", "t2"}, {"de_b"}),
+        "aluno": ({"geral", "t1"}, {"aprovado"}),
+    }
+    headers = {"escola": escola, "a": m["a"], "b": m["b"], "aluno": m["aluno"]}
+    for perfil, (eventos, pedidos) in esperado.items():
+        corpo = estado(cliente, headers[perfil])
+        assert corpo["turmas"] == turmas and corpo["salas"] == salas
+        assert {e["id"] for e in corpo["eventos"]} == {m["eventos"][c]["id"] for c in eventos}
+        assert {p["id"] for p in corpo["pedidos"]} == {m["pedidos"][c]["id"] for c in pedidos}
+        # exatamente o recorte das rotas proprias
+        assert corpo["eventos"] == cliente.get("/eventos", headers=headers[perfil]).json()
+        assert corpo["pedidos"] == cliente.get("/pedidos", headers=headers[perfil]).json()
+    # o aluno nao ve motivo nem resposta; o professor e a escola veem
+    assert estado(cliente, m["aluno"])["pedidos"][0]["motivo"] == ""
+    assert estado(cliente, m["a"])["pedidos"][0]["motivo"] != ""
+
+
+def test_estado_disciplinas_trazem_turma_sala_e_grade_com_sala(cliente, escola, agenda_escolar):
+    m = agenda_escolar
+    for perfil in (escola, m["a"], m["aluno"]):
+        disciplina = next(d for d in estado(cliente, perfil)["disciplinas"] if d["nome"] == "Disciplina A")
+        assert (disciplina["turma_id"], disciplina["turma_nome"]) == (m["turmas"][0]["id"], "1º A")
+        assert (disciplina["sala_id"], disciplina["sala_nome"]) == (m["salas"][0]["id"], "Sala 101")
+        assert disciplina["grade"] == [{
+            "dia_semana": 2, "hora_inicio": "08:00", "hora_fim": "09:40", "sala_id": m["salas"][1]["id"],
+        }]
+
+
+def test_aluno_sem_matricula_recebe_turmas_e_salas_e_so_eventos_gerais(cliente, escola, agenda_escolar, criar_aluno_logado):
+    m = agenda_escolar
+    _, sozinho = criar_aluno_logado(nome="Bia", matricula="2", email="bia@escola.com")
+    usuario = db.inserir_usuario("semvinculo@escola.com", "hash", "aluno", None)
+    sem_vinculo = {"Authorization": f"Bearer {auth.criar_token(usuario)}"}
+    for headers in (sozinho, sem_vinculo):
+        corpo = estado(cliente, headers)
+        assert len(corpo["turmas"]) == 2 and len(corpo["salas"]) == 2
+        assert [e["id"] for e in corpo["eventos"]] == [m["eventos"]["geral"]["id"]]
+        assert corpo["pedidos"] == []
+
+
+def test_estado_sem_turmas_nem_eventos_devolve_listas_vazias(cliente, escola, professor_a):
+    corpo = estado(cliente, escola)
+    for chave in ("turmas", "salas", "eventos", "pedidos"):
+        assert corpo[chave] == []
+
+
+@pytest.mark.parametrize("perfil", ["escola", "professor", "aluno"])
+def test_eventos_e_pedidos_do_estado_em_uma_consulta_cada(cliente, escola, agenda_escolar, professor_a, monkeypatch, perfil):
+    m = agenda_escolar
+    headers = {"escola": escola, "professor": m["a"], "aluno": m["aluno"]}[perfil]
+    consultas = {"eventos": 0, "pedidos": 0}
+    getconn = db._pool.getconn
+
+    class CursorContador(RealDictCursor):
+        def execute(self, sql, *args, **kwargs):
+            if "FROM eventos e" in str(sql):
+                consultas["eventos"] += 1
+            if "FROM pedidos_aula p" in str(sql):
+                consultas["pedidos"] += 1
+            return super().execute(sql, *args, **kwargs)
+
+    def contar_conexao(*args, **kwargs):
+        conexao = getconn(*args, **kwargs)
+        monkeypatch.setattr(conexao, "cursor_factory", CursorContador)
+        return conexao
+
+    monkeypatch.setattr(db._pool, "getconn", contar_conexao)
+    antes = cliente.get("/portal/estado", headers=headers).json()
+    assert consultas == {"eventos": 1, "pedidos": 1}
+    for numero in range(10):
+        db.salvar_evento(evento_do_portal(f"Extra {numero}", [m["turmas"][0]["id"]], "2026-11-10"))
+        db.inserir_pedido(
+            professor_a["usuario"]["id"], professor_a["disciplina"]["id"], date.today() + timedelta(days=20 + numero),
+            "13:30", "15:10", None, "Mais um.",
+        )
+    consultas.update(eventos=0, pedidos=0)
+    depois = cliente.get("/portal/estado", headers=headers).json()
+    assert consultas == {"eventos": 1, "pedidos": 1}
+    assert len(depois["eventos"]) == len(antes["eventos"]) + 10
+    if perfil != "aluno":
+        assert len(depois["pedidos"]) == len(antes["pedidos"]) + 10
