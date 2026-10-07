@@ -6,6 +6,7 @@ import auth
 import db
 import regras
 import seed
+from routers.pedidos import conferir_data
 
 
 @pytest.fixture
@@ -72,7 +73,8 @@ def test_seed_semestre_grades_e_aulas_relativos_a_hoje(dados_seed):
         assert disciplina["professor_nome"] == professor
         grade = db.listar_grade(disciplina["id"])
         assert [(g["dia_semana"], g["hora_inicio"], g["hora_fim"]) for g in grade] == itens
-        aulas = db.aulas_das_disciplinas([disciplina["id"]])
+        # A aula extra do pedido aprovado (seed da agenda) nao e de grade: conferida em outro teste.
+        aulas = [a for a in db.aulas_das_disciplinas([disciplina["id"]]) if a["origem"] == "grade"]
         datas = [hoje + timedelta(days=offset) for offset in range(-63, 71)]
         assert [a["data"] for a in aulas] == [
             dia for dia in datas if dia.isoweekday() in {item[0] for item in itens}
@@ -188,3 +190,105 @@ def test_seed_respeita_senha_configurada(monkeypatch):
     assert len(usuarios) == 9
     for usuario in usuarios:
         assert auth.senha_confere("senha-da-demonstracao", usuario["senha_hash"])
+
+
+# ---------------------------------------------------------------------------
+# Turmas, salas, calendario e pedidos de aula extra no seed
+# ---------------------------------------------------------------------------
+
+def test_seed_cria_turmas_salas_e_vincula_as_disciplinas(dados_seed):
+    assert [t["nome"] for t in db.listar_turmas()] == ["1º A", "2º A", "3º A"]
+    assert [s["nome"] for s in db.listar_salas()] == ["Auditório", "Lab. de Informática", "Sala 101", "Sala 102"]
+    esperadas = {
+        "Python": ("1º A", "Lab. de Informática"), "Banco de Dados": ("1º A", "Lab. de Informática"),
+        "Algoritmos": ("2º A", "Sala 101"), "Redes": ("3º A", "Sala 102"),
+    }
+    for disciplina in db.listar_disciplinas()["itens"]:
+        assert (disciplina["turma_nome"], disciplina["sala_nome"]) == esperadas[disciplina["nome"]]
+
+
+def test_seed_grade_sem_choque_de_professor_turma_sala_nem_ocupacao(dados_seed):
+    semestre = db.semestre_ativo()
+    for disciplina in db.listar_disciplinas()["itens"]:
+        grade = db.listar_grade(disciplina["id"])
+        professor = db.buscar_usuario(disciplina["professor_id"]) if disciplina["professor_id"] else None
+        ocupacoes = db.listar_ocupacoes(professor["id"]) if professor else []
+        outras = db.grades_do_semestre(semestre["id"], disciplina["id"])
+        assert regras.choque_grade(grade, ocupacoes, outras, professor, db.buscar_disciplina(disciplina["id"])) is None
+        assert regras.horario_da_grade_invalido(grade) is None
+
+
+def test_seed_cria_o_calendario_de_2026(dados_seed):
+    eventos = db.listar_eventos({"perfil": "escola"})
+    por_tipo = {}
+    for evento in eventos:
+        por_tipo.setdefault(evento["tipo"], []).append(evento)
+    assert {tipo: len(itens) for tipo, itens in por_tipo.items()} == {
+        "bimestre": 4, "feriado": 10, "prova": 4, "entrega": 1, "gincana": 1, "evento": 1, "reuniao": 1, "conselho": 1,
+    }
+    feriados = {e["titulo"]: (e["data"], e["fim"]) for e in por_tipo["feriado"]}
+    assert feriados == {
+        "Carnaval": (date(2026, 2, 16), date(2026, 2, 18)), "Sexta-feira Santa": (date(2026, 4, 3), None),
+        "Tiradentes": (date(2026, 4, 21), None), "Dia do Trabalho": (date(2026, 5, 1), None),
+        "Corpus Christi": (date(2026, 6, 4), None), "Recesso escolar": (date(2026, 7, 6), date(2026, 7, 31)),
+        "Independência do Brasil": (date(2026, 9, 7), None), "Nossa Senhora Aparecida": (date(2026, 10, 12), None),
+        "Finados": (date(2026, 11, 2), None), "Consciência Negra": (date(2026, 11, 20), None),
+    }
+    bimestres = sorted(por_tipo["bimestre"], key=lambda e: e["data"])
+    assert [e["titulo"] for e in bimestres] == ["1º bimestre", "2º bimestre", "3º bimestre", "4º bimestre"]
+    assert bimestres[-1]["fim"] == date(2026, 12, 11)
+    assert all(a["fim"] < b["data"] for a, b in zip(bimestres, bimestres[1:]))
+    # provas ligadas as disciplinas do seed, na turma delas
+    por_disciplina = {d["id"]: d for d in db.listar_disciplinas()["itens"]}
+    for prova in por_tipo["prova"]:
+        disciplina = por_disciplina[prova["disciplina_id"]]
+        assert prova["todas_turmas"] is False and prova["turma_ids"] == [disciplina["turma_id"]]
+        assert prova["hora_inicio"] and prova["hora_fim"]
+    assert {p["titulo"] for p in por_tipo["prova"]} >= {"P2 de Python"}
+    assert por_tipo["gincana"][0]["todas_turmas"] and por_tipo["evento"][0]["titulo"] == "Feira de ciências"
+    assert por_tipo["reuniao"][0]["titulo"] == "Reunião de pais"
+    assert por_tipo["conselho"][0]["titulo"] == "Conselho de classe"
+    # tudo passa pela mesma regra de validacao do calendario
+    for evento in eventos:
+        assert regras.validar_evento(evento) is None
+
+
+def test_seed_cria_os_tres_pedidos_de_aula_extra(dados_seed):
+    pedidos = {p["status"]: p for p in db.listar_pedidos({"perfil": "escola"})}
+    assert set(pedidos) == {"pendente", "aprovada", "recusada"}
+    assert len(db.listar_pedidos({"perfil": "escola"})) == 3
+    assert pedidos["pendente"]["professor_nome"] == "Profa. Marta"
+    assert pedidos["pendente"]["disciplina_nome"] == "Algoritmos" and pedidos["pendente"]["aula_id"] is None
+    aprovado = pedidos["aprovada"]
+    aula = db.buscar_aula(aprovado["aula_id"])
+    assert aula["origem"] == "extra" and aula["data"] == aprovado["data"] and aula["disciplina_id"] == aprovado["disciplina_id"]
+    assert pedidos["recusada"]["resposta"] and pedidos["recusada"]["aula_id"] is None
+    assert all(p["sugestao"] is None for p in pedidos.values())
+    # os pedidos pendente e recusado passam na conferencia de data: dia util, fora de feriado, sem choque
+    semestre = db.semestre_ativo()
+    for status in ("pendente", "recusada"):
+        pedido = pedidos[status]
+        disciplina = db.buscar_disciplina(pedido["disciplina_id"])
+        assert conferir_data(
+            disciplina, pedido["data"], pedido["hora_inicio"], pedido["hora_fim"], pedido["sala_id"], semestre,
+        ) is None
+    # o aprovado ocupa o horario: um novo pedido igual da turma dele agora chocaria
+    disciplina = db.buscar_disciplina(aprovado["disciplina_id"])
+    assert conferir_data(
+        disciplina, aprovado["data"], aprovado["hora_inicio"], aprovado["hora_fim"], aprovado["sala_id"], semestre,
+        ignorar_aula_id=aula["id"],
+    ) is None
+
+
+def test_seed_repetido_e_deterministico_e_nao_duplica(dados_seed):
+    def retrato():
+        return (
+            db.listar_turmas(), db.listar_salas(), db.listar_eventos({"perfil": "escola"}),
+            db.listar_pedidos({"perfil": "escola"}),
+            db.consultar("SELECT COUNT(*) AS n FROM aulas", um=True)["n"],
+        )
+
+    primeiro = retrato()
+    seed.popular()
+    assert retrato() == primeiro
+    assert len(primeiro[0]) == 3 and len(primeiro[1]) == 4 and len(primeiro[2]) == 23 and len(primeiro[3]) == 3

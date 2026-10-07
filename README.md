@@ -56,6 +56,10 @@ Sem `--apagar-tudo`, o comando recusa a execução e explica como executá-lo.
 Repetir o seed recria os mesmos dados: seis alunos matriculados em quatro
 disciplinas, avaliações P1/P2, notas, chamadas e dois avisos. Ana aparece no
 ranking e Carla fica em risco; Redes fica sem professor, notas e aulas.
+O seed também cria as turmas (`1º A`, `2º A`, `3º A`) e as salas, vincula cada
+disciplina a uma turma e a uma sala, cadastra o calendário de 2026 (bimestres,
+feriados, provas, entrega, gincana, feira de ciências, reunião de pais e conselho
+de classe) e três pedidos de aula extra: pendente, aprovado (com a aula criada) e recusado.
 
 | Perfil | E-mail |
 | --- | --- |
@@ -152,6 +156,14 @@ disciplinas (com dados restritos a elas) e A somente o próprio `aluno_id`.
 | GET | `/semestres/{semestre_id}/resumo` | E |
 | GET | `/portal/estado` | E, P, A (estado do portal recortado pelo perfil) |
 | POST | `/ia/grade` | E (assistente de grade; não grava) |
+| GET | `/turmas`, `/salas` | E, P, A |
+| POST | `/turmas`, `/salas` | E |
+| GET | `/eventos` | E, P, A (recortado pelas turmas; aceita `de` e `ate`) |
+| POST, PATCH, DELETE | `/eventos`, `/eventos/{evento_id}` | E |
+| GET | `/pedidos` | E (todos), P (os seus), A (só os aprovados das suas disciplinas) |
+| POST | `/pedidos` | P (disciplina própria) |
+| POST | `/pedidos/{pedido_id}/aprovar`, `/recusar`, `/sugerir` | E |
+| POST | `/pedidos/{pedido_id}/aceitar-sugestao`, `/recusar-sugestao` | P (dono do pedido) |
 
 As listas de alunos, disciplinas e avisos aceitam `q`, `pagina` e `tamanho`,
 e retornam `{itens, total, pagina, tamanho}`. A busca de alunos considera nome
@@ -166,7 +178,8 @@ front precisa para o perfil logado: `usuario`, `semestre` (o ativo; sem ativo, o
 último encerrado), `semestres_encerrados` com resumo (só escola), `professores`,
 `alunos` (com `email` e `semestre_historico`), `disciplinas` com `grade`,
 `matriculas`, `avaliacoes`, `notas`, `aulas` (com `remarcada_de`, `chamada_feita` e
-`chamada`), `avisos` e `metricas`. O recorte por perfil usa as mesmas consultas das
+`chamada`), `avisos`, `metricas`, `turmas`, `salas`, `eventos` e `pedidos`. O recorte
+por perfil usa as mesmas consultas das
 rotas individuais: o professor só recebe o que é das suas disciplinas e o aluno só
 o que é dele (da chamada, só a própria linha). `aulas[].remarcada_de` guarda a
 primeira data original da aula remarcada.
@@ -204,7 +217,42 @@ no semestre ativo. O PUT de grade e a troca de professor pelo PATCH da disciplin
 também retornam 409 quando há choque com ocupação ou com outra disciplina do
 mesmo professor no mesmo semestre, sem gravar alterações. Horários que apenas
 encostam são aceitos, assim como disciplinas de professores diferentes no mesmo
-horário. Disciplinas sem professor não passam por essa conferência.
+horário, a não ser que tenham a mesma turma ou a mesma sala (próxima seção).
+Disciplinas sem professor só passam pela conferência de turma e de sala.
+
+## Turmas, salas, calendário e pedidos de aula extra
+
+**Turmas e salas.** `GET /turmas` e `GET /salas` listam `{id, nome}` por nome para
+qualquer perfil logado; `POST` (só escola) cria e devolve 201, ou 409 com
+`Turma já cadastrada` / `Sala já cadastrada` (sem diferenciar maiúsculas).
+`POST /disciplinas` e `PATCH /disciplinas/{id}` aceitam `turma_id` e `sala_id`
+(422 `turma_id não encontrada` / `sala_id não encontrada`), e cada item da grade
+aceita `sala_id` (sem ele vale a sala da disciplina). O mesmo nome de disciplina
+pode existir em turmas diferentes do mesmo semestre.
+
+**Choque de grade.** O `PUT /disciplinas/{id}/grade` e o `PATCH` que troca
+professor, turma ou sala devolvem 409 (e não gravam) quando o horário chocar, nesta
+ordem, com: ocupação do professor; outra disciplina do semestre com o mesmo professor,
+a mesma turma ou a mesma sala. A grade também precisa estar entre 08:00 e 17:10 e de
+segunda a sexta (`Fora da janela da escola (08:00 às 17:10).` e
+`Escolha um dia de segunda a sexta.`).
+
+**Calendário.** `GET /eventos` devolve os eventos do perfil (escola vê todos;
+professor e aluno veem os gerais e os das turmas das suas disciplinas). `de` e `ate`
+(`AAAA-MM-DD`) filtram quem cruza o intervalo. A escola cria, edita e apaga com
+`POST /eventos`, `PATCH /eventos/{id}` e `DELETE /eventos/{id}`. Os tipos são `prova`,
+`entrega`, `evento`, `gincana`, `reuniao`, `conselho`, `feriado` e `bimestre`; as datas
+precisam estar em 2026. Erros de conteúdo voltam como 422 com um texto em `detail`.
+Feriado só marca o calendário: não apaga aulas já geradas.
+
+**Pedidos de aula extra.** O professor da disciplina cria `POST /pedidos` com
+`disciplina_id`, `data`, `hora_inicio`, `hora_fim`, `motivo` e, se quiser, `sala_id`.
+O servidor confere, nesta ordem (409 com o motivo em `detail`): semestre, feriado,
+janela e dia útil, ocupação do professor, choque com as aulas do dia
+(professor, turma e sala). A escola aprova (cria a aula extra, onde a chamada já
+funciona), recusa com motivo ou sugere outro horário; o professor aceita ou recusa a
+sugestão. A aprovação e a aceitação conferem a data de novo. A remarcação de uma aula
+(`PATCH /aulas/{id}`) que muda data ou horário passa pela mesma conferência.
 
 ## Assistente de grade (Gemini)
 
@@ -215,7 +263,8 @@ texto de 1 a 2000 caracteres e a última mensagem do usuário.
 
 A resposta contém `resposta`, `proposta` e `recusados`. Cada proposta traz
 `disciplina_id`, `disciplina_nome`, `professor_nome` e a lista completa de `itens`
-(`dia_semana`, `hora_inicio`, `hora_fim`). Cada recusa traz `disciplina_id`,
+(`dia_semana`, `hora_inicio`, `hora_fim`, `sala_id`; sem sala no item vale a da
+disciplina). O assistente conhece a turma e a sala de cada disciplina. Cada recusa traz `disciplina_id`,
 `disciplina_nome` e `motivo`. As duas listas podem ficar vazias.
 O servidor confere os quatro blocos de segunda a sexta (08:00–09:40,
 10:00–11:40, 13:30–15:10 e 15:30–17:10), as ocupações e choques com qualquer
