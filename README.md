@@ -189,11 +189,11 @@ WSL2; neste caso rode os comandos abaixo dentro do Ubuntu, ou com `wsl` na frent
 
 No `.env` local já existente, configure `SECRET_KEY` com uma chave longa e
 aleatória e `CORS_ORIGINS` com as origens do front separadas por vírgula,
-incluindo o endereço publicado no Cloudflare Pages. Exemplo:
+incluindo o endereço do front publicado na Cloudflare. Exemplo:
 
 ```dotenv
 SECRET_KEY=substitua-por-uma-chave-longa-e-aleatoria
-CORS_ORIGINS=http://localhost:5173,https://seu-projeto.pages.dev
+CORS_ORIGINS=http://localhost:5173,https://gestao-escola.felipefelipejulio242.workers.dev
 ```
 
 O Compose usa esse `.env` apenas para interpolar variáveis; a `DATABASE_URL`
@@ -223,11 +223,15 @@ Para parar os contêineres, use `docker compose down`; os dados ficam no volume
 
 ## Produção
 
-Link de produção (API): A PREENCHER depois do deploy.
-Link de produção (front): A PREENCHER (ver o README do repositório do front).
+Link de produção (front): https://gestao-escola.felipefelipejulio242.workers.dev
 
-Arquitetura: PostgreSQL na **Neon**, API na **Render** (plano gratuito) e o front
-no **Cloudflare Pages**. As tabelas são criadas sozinhas na subida da API.
+O front está publicado na Cloudflare (Workers com arquivos estáticos). A API e o
+PostgreSQL rodam em Docker na máquina da apresentação (seção "Rodando com Docker");
+o front publicado chama `http://localhost:8000`, e o navegador pede permissão de
+acesso à rede local na primeira chamada.
+
+Para publicar também a API na nuvem, o caminho preparado é PostgreSQL na **Neon** e
+API na **Render** (plano gratuito). As tabelas são criadas sozinhas na subida da API.
 
 1. **Neon** (neon.tech): crie um projeto (escolha a região mais perto da Render) e copie a
    *connection string* (`postgresql://usuario:senha@host/banco?sslmode=require`).
@@ -236,8 +240,8 @@ no **Cloudflare Pages**. As tabelas são criadas sozinhas na subida da API.
    `uvicorn main:app --host 0.0.0.0 --port $PORT`, `SECRET_KEY` gerada pela Render).
    Preencha as duas variáveis marcadas como manuais:
    - `DATABASE_URL`: a connection string da Neon;
-   - `CORS_ORIGINS`: o endereço do front no Cloudflare Pages (por exemplo
-     `https://seu-projeto.pages.dev`; vários endereços separados por vírgula).
+   - `CORS_ORIGINS`: o endereço do front na Cloudflare (por exemplo
+     `https://gestao-escola.felipefelipejulio242.workers.dev`; vários endereços separados por vírgula).
 3. **Dados de demonstração** (uma vez, da sua máquina, apontando para a Neon; o
    seed APAGA todas as tabelas do banco indicado):
    ```powershell
@@ -245,7 +249,7 @@ no **Cloudflare Pages**. As tabelas são criadas sozinhas na subida da API.
    & $python seed.py --apagar-tudo
    ```
    As datas do seed são relativas ao dia em que ele roda; rode-o perto da apresentação.
-4. **Cloudflare Pages**: no projeto do front defina `VITE_API_URL` com o endereço público
+4. **Cloudflare**: no projeto do front defina `VITE_API_URL` com o endereço público
    da API da Render (sem barra no final) e faça o deploy; depois volte à Render e confira o
    `CORS_ORIGINS`.
 5. Conferência: `GET <api>/` responde 200; entre no front com `escola@escola.com` e
