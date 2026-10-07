@@ -21,9 +21,11 @@ ALUNOS = [  # nome, idade, matricula, email
 DISCIPLINAS = [("Python", 40), ("Banco de Dados", 60), ("Algoritmos", 80), ("Redes", 30)]
 # notas das duas avaliacoes (P1, P2) por aluno, na ordem das disciplinas matriculadas
 NOTAS = {0: (9.5, 8.5), 1: (7.0, 5.0), 2: (4.0, 3.5), 3: (8.0, 9.0), 4: (6.0, 6.5), 5: (5.0, 4.5)}
-# aluno 2 (Carla) falta bastante; os demais vao bem
-FALTAS = {2: {0, 1, 2}, 5: {1}}
-DATAS_AULAS = ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24"]
+GRADES = [
+    [(2, "08:00", "09:40"), (4, "08:00", "09:40")],
+    [(2, "10:00", "11:40"), (3, "08:00", "09:40")],
+    [(3, "10:00", "11:40"), (4, "10:00", "11:40")],
+]
 
 
 def popular():
@@ -32,7 +34,8 @@ def popular():
     db.executar("TRUNCATE " + ", ".join(nomes) + " RESTART IDENTITY CASCADE")
 
     hoje = date.today()
-    db.inserir_semestre("Semestre atual", hoje - timedelta(days=30), hoje + timedelta(days=120))
+    inicio = hoje - timedelta(days=63)
+    db.inserir_semestre("2026.2", inicio, hoje + timedelta(days=70))
 
     senha = os.getenv("SEED_SENHA", "escola123")
     senha_hash = auth.gerar_hash(senha)
@@ -57,20 +60,49 @@ def popular():
         for aluno in alunos:
             db.matricular(aluno["id"], disciplina["id"])
 
-    for disciplina in disciplinas[:3]:  # Redes fica sem notas/aulas (mostra o estado vazio)
+    for disciplina, grade in zip(disciplinas[:3], GRADES):  # Redes fica sem notas/aulas (mostra o estado vazio)
         p1, p2 = db.listar_avaliacoes(disciplina["id"])
         for i, aluno in enumerate(alunos):
             db.lancar_nota(p1["id"], aluno["id"], NOTAS[i][0])
             db.lancar_nota(p2["id"], aluno["id"], NOTAS[i][1])
-        for numero, data in enumerate(DATAS_AULAS):
+        itens = [
+            {"dia_semana": dia_semana, "hora_inicio": hora_inicio, "hora_fim": hora_fim}
+            for dia_semana, hora_inicio, hora_fim in grade
+        ]
+        db.salvar_grade(disciplina["id"], itens)
+        dia = inicio
+        while dia < hoje:
+            for item in itens:
+                if dia.isoweekday() == item["dia_semana"]:
+                    db.executar(
+                        """
+                        INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem, status)
+                        VALUES (%s, %s, %s, %s, 'grade', 'agendada')
+                        ON CONFLICT (disciplina_id, data) DO NOTHING
+                        """,
+                        (disciplina["id"], dia, item["hora_inicio"], item["hora_fim"]),
+                    )
+            dia += timedelta(days=1)
+        passadas = [a for a in db.listar_aulas(disciplina["id"]) if a["data"] < hoje]
+        for numero, aula in enumerate(passadas):
             presencas = [
-                {"aluno_id": a["id"], "presente": numero not in FALTAS.get(i, set())}
+                {"aluno_id": a["id"], "presente": (
+                    numero % 3 == 0 if i == 2 else numero % 4 != 1 if i == 5 else True
+                )}
                 for i, a in enumerate(alunos)
             ]
-            db.registrar_chamada(disciplina["id"], data, presencas)
+            db.registrar_chamada(disciplina["id"], aula["data"], presencas)
 
-    db.inserir_aviso("Bem-vindos ao semestre", "As aulas começam na segunda-feira.", "2026-09-20")
-    db.inserir_aviso("Prova de Python", "A P1 de Python será na próxima semana.", "2026-09-28")
+    db.inserir_aviso("Bem-vindos ao semestre", "As aulas começam na segunda-feira.", hoje - timedelta(days=16))
+    db.inserir_aviso("Prova de Python", "A P1 de Python será na próxima semana.", hoje - timedelta(days=8))
+    db.inserir_aviso(
+        "Atividades de Algoritmos", "Confiram os exercícios de Algoritmos para a próxima aula.",
+        hoje, disciplinas[2]["id"], marta["id"],
+    )
+    db.inserir_aviso(
+        "Atividades de Python", "Confiram os exercícios de Python para a próxima aula.",
+        hoje, disciplinas[0]["id"], carlos["id"],
+    )
 
 
 if __name__ == "__main__":
