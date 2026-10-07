@@ -61,6 +61,12 @@ def exige_escola(usuario=Depends(usuario_atual)):
     return usuario
 
 
+def exige_professor(usuario=Depends(usuario_atual)):
+    if usuario["perfil"] != "professor":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+    return usuario
+
+
 def exige_equipe(usuario=Depends(usuario_atual)):
     if usuario["perfil"] not in ("escola", "professor"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")

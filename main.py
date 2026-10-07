@@ -32,6 +32,7 @@ from routers import portal as rota_portal
 from routers import ia as rota_ia
 from routers import turmas_salas as rota_turmas_salas
 from routers import eventos as rota_eventos
+from routers import pedidos as rota_pedidos
 from routers.semestres import choque_da_grade, exigir_semestre_aberto
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
@@ -56,6 +57,7 @@ app.include_router(rota_portal.router)
 app.include_router(rota_ia.router)
 app.include_router(rota_turmas_salas.router)
 app.include_router(rota_eventos.router)
+app.include_router(rota_pedidos.router)
 
 professor = [Depends(auth.exige_escola)]
 equipe = [Depends(auth.exige_equipe)]

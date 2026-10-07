@@ -368,6 +368,52 @@ class EventoSaida(BaseModel):
 
 
 # --------------------------------------------------------------------------
+# PEDIDOS DE AULA EXTRA
+# --------------------------------------------------------------------------
+
+class PedidoEntrada(BaseModel):
+    # O texto de motivo vazio e as conferências de data saem do router (strings em detail).
+    disciplina_id: int
+    data: date
+    hora_inicio: str = Field(pattern=HORA)
+    hora_fim: str = Field(pattern=HORA)
+    sala_id: Optional[int] = None
+    motivo: str = Field(max_length=300)
+
+
+class PedidoRecusaEntrada(BaseModel):
+    motivo: str = Field(max_length=300)
+
+
+class PedidoSugestaoEntrada(BaseModel):
+    data: date
+    hora_inicio: str = Field(pattern=HORA)
+    hora_fim: str = Field(pattern=HORA)
+    sala_id: Optional[int] = None
+
+
+class PedidoSugestaoSaida(PedidoSugestaoEntrada):
+    pass
+
+
+class PedidoSaida(BaseModel):
+    id: int
+    professor_id: int
+    professor_nome: str
+    disciplina_id: int
+    disciplina_nome: str
+    data: date
+    hora_inicio: str
+    hora_fim: str
+    sala_id: Optional[int]
+    motivo: str
+    status: Literal["pendente", "aprovada", "recusada", "sugestao"]
+    resposta: str
+    sugestao: Optional[PedidoSugestaoSaida]
+    aula_id: Optional[int]
+
+
+# --------------------------------------------------------------------------
 # AUTH
 # --------------------------------------------------------------------------
 

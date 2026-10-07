@@ -1500,6 +1500,158 @@ def excluir_evento(evento_id):
 
 
 # --------------------------------------------------------------------------
+# PEDIDOS DE AULA EXTRA
+# --------------------------------------------------------------------------
+
+_SELECT_PEDIDO = """
+    SELECT p.id, p.professor_id, COALESCE(u.nome, u.email) AS professor_nome,
+           p.disciplina_id, d.nome AS disciplina_nome, p.data,
+           to_char(p.hora_inicio, 'HH24:MI') AS hora_inicio, to_char(p.hora_fim, 'HH24:MI') AS hora_fim,
+           p.sala_id, p.motivo, p.status, p.resposta, p.sug_data,
+           to_char(p.sug_hora_inicio, 'HH24:MI') AS sug_hora_inicio,
+           to_char(p.sug_hora_fim, 'HH24:MI') AS sug_hora_fim, p.sug_sala_id, p.aula_id
+    FROM pedidos_aula p
+    JOIN usuarios u ON u.id = p.professor_id
+    JOIN disciplinas d ON d.id = p.disciplina_id
+"""
+
+
+def _montar_pedido(linha):
+    # A sugestão só existe no status 'sugestao'; as colunas sug_* viram um objeto.
+    sugestao = None
+    if linha["sug_data"] is not None:
+        sugestao = {
+            "data": linha["sug_data"], "hora_inicio": linha["sug_hora_inicio"],
+            "hora_fim": linha["sug_hora_fim"], "sala_id": linha["sug_sala_id"],
+        }
+    pedido = {c: v for c, v in linha.items() if not c.startswith("sug_")}
+    pedido["sugestao"] = sugestao
+    return pedido
+
+
+def listar_pedidos(usuario):
+    # Escola vê todos; professor, os seus; aluno, só os aprovados das disciplinas dele (sem motivo nem resposta).
+    condicao, valores = "", ()
+    if usuario["perfil"] == "professor":
+        condicao, valores = "WHERE p.professor_id = %s", (usuario["id"],)
+    elif usuario["perfil"] == "aluno":
+        condicao = """WHERE p.status = 'aprovada' AND EXISTS (
+            SELECT 1 FROM matriculas m WHERE m.disciplina_id = p.disciplina_id AND m.aluno_id = %s)"""
+        valores = (usuario["aluno_id"],)
+    linhas = consultar(f"{_SELECT_PEDIDO} {condicao} ORDER BY p.criado_em DESC, p.id DESC", valores)
+    pedidos = [_montar_pedido(linha) for linha in linhas]
+    if usuario["perfil"] == "aluno":
+        for pedido in pedidos:
+            pedido["motivo"] = ""
+            pedido["resposta"] = ""
+    return pedidos
+
+
+def buscar_pedido(pedido_id):
+    linha = consultar(f"{_SELECT_PEDIDO} WHERE p.id = %s", (pedido_id,), um=True)
+    return _montar_pedido(linha) if linha is not None else None
+
+
+def inserir_pedido(professor_id, disciplina_id, data, hora_inicio, hora_fim, sala_id, motivo):
+    novo = executar_retornando(
+        """INSERT INTO pedidos_aula (professor_id, disciplina_id, data, hora_inicio, hora_fim, sala_id, motivo)
+           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+        (professor_id, disciplina_id, data, hora_inicio, hora_fim, sala_id, motivo),
+    )
+    return buscar_pedido(novo["id"])
+
+
+def responder_pedido(pedido_id, status_atual, status_novo, **campos):
+    # Só muda se o pedido ainda estiver no status esperado; devolve None se alguém respondeu antes.
+    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+    colunas = f", {colunas}" if colunas else ""
+    atualizado = executar_retornando(
+        f"UPDATE pedidos_aula SET status = %s{colunas} WHERE id = %s AND status = %s RETURNING id",
+        (status_novo,) + tuple(campos.values()) + (pedido_id, status_atual),
+    )
+    return buscar_pedido(pedido_id) if atualizado is not None else None
+
+
+def aprovar_pedido(pedido_id, status_atual, aceitar_sugestao=False):
+    # Cria a aula extra e marca o pedido como aprovado, na mesma transação. None = já respondido.
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT * FROM pedidos_aula WHERE id = %s AND status = %s FOR UPDATE", (pedido_id, status_atual))
+        pedido = cursor.fetchone()
+        if pedido is None:
+            return None
+        if aceitar_sugestao:
+            data, inicio, fim, sala_id = pedido["sug_data"], pedido["sug_hora_inicio"], pedido["sug_hora_fim"], pedido["sug_sala_id"]
+        else:
+            data, inicio, fim, sala_id = pedido["data"], pedido["hora_inicio"], pedido["hora_fim"], pedido["sala_id"]
+        cursor.execute(
+            """INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
+               VALUES (%s, %s, %s, %s, 'extra') RETURNING id""",
+            (pedido["disciplina_id"], data, inicio, fim),
+        )
+        aula_id = cursor.fetchone()["id"]
+        cursor.execute(
+            """UPDATE pedidos_aula SET status = 'aprovada', aula_id = %s, data = %s, hora_inicio = %s,
+                      hora_fim = %s, sala_id = %s, sug_data = NULL, sug_hora_inicio = NULL,
+                      sug_hora_fim = NULL, sug_sala_id = NULL
+               WHERE id = %s""",
+            (aula_id, data, inicio, fim, sala_id, pedido_id),
+        )
+        conexao.commit()
+    finally:
+        conexao.close()
+    return buscar_pedido(pedido_id)
+
+
+def sala_efetiva_da_aula(aula_id):
+    # Mesma regra de aulas_do_dia_no_semestre: pedido que criou a aula, item da grade ou disciplina.
+    linha = consultar(
+        """
+        SELECT COALESCE(p.sala_id, g.sala_id, d.sala_id) AS sala_id
+        FROM aulas a
+        JOIN disciplinas d ON d.id = a.disciplina_id
+        LEFT JOIN pedidos_aula p ON p.aula_id = a.id
+        LEFT JOIN grade g ON g.disciplina_id = a.disciplina_id
+             AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
+        WHERE a.id = %s
+        """,
+        (aula_id,), um=True,
+    )
+    return linha["sala_id"] if linha is not None else None
+
+
+def feriados_do_dia(data):
+    return consultar(
+        """SELECT titulo, data, fim FROM eventos
+           WHERE tipo = 'feriado' AND data <= %s AND COALESCE(fim, data) >= %s ORDER BY data, id""",
+        (data, data),
+    )
+
+
+def aulas_do_dia_no_semestre(data, semestre_id):
+    # sala_id é a sala efetiva: a do pedido que criou a aula, a do item da grade ou a da disciplina.
+    return consultar(
+        """
+        SELECT a.id, a.disciplina_id, a.status, to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
+               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, d.nome AS disciplina_nome, d.professor_id,
+               d.turma_id, t.nome AS turma_nome, COALESCE(p.sala_id, g.sala_id, d.sala_id) AS sala_id,
+               sa.nome AS sala_nome
+        FROM aulas a
+        JOIN disciplinas d ON d.id = a.disciplina_id
+        LEFT JOIN turmas t ON t.id = d.turma_id
+        LEFT JOIN pedidos_aula p ON p.aula_id = a.id
+        LEFT JOIN grade g ON g.disciplina_id = a.disciplina_id
+             AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
+        LEFT JOIN salas sa ON sa.id = COALESCE(p.sala_id, g.sala_id, d.sala_id)
+        WHERE a.data = %s AND d.semestre_id = %s
+        ORDER BY a.id
+        """,
+        (data, semestre_id),
+    )
+
+
+# --------------------------------------------------------------------------
 # DASHBOARD (consultas em bloco, 1 por assunto, sem N+1)
 # --------------------------------------------------------------------------
 

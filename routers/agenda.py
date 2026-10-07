@@ -6,6 +6,7 @@ from psycopg2.errors import UniqueViolation
 
 import auth
 import db
+from routers.pedidos import conferir_data
 from routers.semestres import exigir_semestre_aberto
 from schemas import AgendaDiaMes, AgendaItem, AulaAtualizacao, AulaDetalheSaida, AulaEntrada
 
@@ -56,11 +57,23 @@ def atualizar_aula(aula_id: int, dados: AulaAtualizacao, usuario=Depends(auth.ex
     if aula is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aula não encontrada")
     auth.exigir_professor_da_disciplina(aula["disciplina_id"], usuario)
-    exigir_semestre_aberto(aula["disciplina_id"])
+    semestre = exigir_semestre_aberto(aula["disciplina_id"])
     campos = dados.model_dump(exclude_unset=True)
     if campos.get("status") == "cancelada" or ("data" in campos and campos["data"] != aula["data"]):
         if db.presencas_do_dia(aula["disciplina_id"], aula["data"]):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Aula já tem presenças")
+    atuais = {c: aula[c].strftime("%H:%M") if aula[c] is not None else None for c in ("hora_inicio", "hora_fim")}
+    if ("data" in campos and campos["data"] != aula["data"]) or any(
+        c in campos and campos[c] != atuais[c] for c in atuais
+    ):
+        # Data ou horário mudaram: mesma conferência dos pedidos de aula extra, ignorando esta aula.
+        novos = {c: campos[c] if c in campos else atuais[c] for c in atuais}
+        mensagem = conferir_data(
+            db.buscar_disciplina(aula["disciplina_id"]), campos.get("data", aula["data"]),
+            novos["hora_inicio"], novos["hora_fim"], db.sala_efetiva_da_aula(aula_id), semestre, aula_id,
+        )
+        if mensagem is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=mensagem)
     try:
         return db.atualizar_aula(aula_id, **campos)
     except UniqueViolation:

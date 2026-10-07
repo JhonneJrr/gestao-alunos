@@ -247,3 +247,48 @@ def validar_evento(evento):
     if not evento["todas_turmas"] and not evento["turma_ids"]:
         return "Escolha pelo menos uma turma."
     return None
+
+
+def conferir_data_extra(data, hora_inicio, hora_fim, disciplina, sala_id, professor, semestre,
+                        feriados, ocupacoes, aulas_do_dia, ignorar_aula_id=None):
+    # Confere uma data e um horário para uma aula avulsa (pedido de aula extra ou remarcação).
+    # Devolve o texto do primeiro problema ou None. Sem horário (None), só a data é conferida.
+    # disciplina: id, professor_id, turma_id. aulas_do_dia: todas as aulas da data, no semestre da disciplina,
+    # cada uma com id, disciplina_id, status, hora_inicio/hora_fim (HH:MM ou None), disciplina_nome,
+    # professor_id, turma_id, turma_nome, sala_id (efetiva) e sala_nome.
+    if not semestre["inicio"] <= data <= semestre["fim"]:
+        return f"Fora do semestre ({semestre['inicio']:%d/%m} a {semestre['fim']:%d/%m})."
+    for feriado in feriados:
+        if feriado["data"] <= data <= (feriado["fim"] or feriado["data"]):
+            return f"Dia sem aula: {feriado['titulo']}."
+    outras_aulas = [a for a in aulas_do_dia if a["id"] != ignorar_aula_id]
+    if hora_inicio is not None and hora_fim is not None:
+        motivo = fora_do_padrao(data.isoweekday(), hora_inicio, hora_fim)
+        if motivo is not None:
+            return motivo
+        item = {"dia_semana": data.isoweekday(), "hora_inicio": hora_inicio, "hora_fim": hora_fim}
+        if professor is not None:
+            motivo = choque_grade([item], ocupacoes, [], professor)
+            if motivo is not None:
+                return motivo
+        nome = None
+        if professor is not None:
+            nome = professor["nome"] if professor["nome"] is not None else professor["email"]
+        quando_dia = f"{DIAS[data.weekday()]} {data:%d/%m}"
+        for aula in outras_aulas:
+            if aula["status"] == "cancelada" or aula["hora_inicio"] is None or aula["hora_fim"] is None:
+                continue
+            if not se_sobrepoem(item, aula):
+                continue
+            motivo = motivo_de_choque(
+                _iguais(disciplina["professor_id"], aula["professor_id"]),
+                _iguais(disciplina["turma_id"], aula["turma_id"]),
+                _iguais(sala_id, aula["sala_id"]),
+                nome, aula, f"{quando_dia}, {aula['hora_inicio']}–{aula['hora_fim']}",
+            )
+            if motivo is not None:
+                return motivo
+    # Só existe uma aula por disciplina e dia (mesmo texto de POST /disciplinas/{id}/aulas).
+    if any(a["disciplina_id"] == disciplina["id"] for a in outras_aulas):
+        return "Já existe aula nessa data"
+    return None

@@ -159,7 +159,7 @@ def test_escola_recebe_todos_os_dados_e_metricas(cliente, escola, professor_a, p
 
 def test_estado_expoe_remarcada_de_real(cliente, escola, professor_a, cenario):
     aula_id = cenario["sem_chamada"]["id"]
-    for data in ("2026-10-09", "2026-10-10"):
+    for data in ("2026-10-09", "2026-10-13"):
         resposta = cliente.patch(f"/aulas/{aula_id}", json={"data": data}, headers=escola)
         assert resposta.status_code == 200
         for headers in (escola, professor_a["headers"], cenario["headers"]):

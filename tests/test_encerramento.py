@@ -133,7 +133,7 @@ def _preparar_escrita(operacao, aluno, nome):
                        {"data": (hoje + timedelta(days=1)).isoformat()}, 201),
         "cancelar_aula": ("PATCH", f"/aulas/{aula['id']}", {"status": "cancelada"}, 200),
         "reativar_aula": ("PATCH", f"/aulas/{aula['id']}", {"status": "agendada"}, 200),
-        "remarcar_aula": ("PATCH", f"/aulas/{aula['id']}", {"data": (hoje + timedelta(days=1)).isoformat()}, 200),
+        "remarcar_aula": ("PATCH", f"/aulas/{aula['id']}", {"data": dia_util(hoje + timedelta(days=1)).isoformat()}, 200),
         "horario_aula": ("PATCH", f"/aulas/{aula['id']}", {"hora_inicio": "08:30"}, 200),
         "grade": ("PUT", f"/disciplinas/{disciplina_id}/grade",
                   {"itens": [{"dia_semana": dia_util(hoje).isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"}]}, 200),
