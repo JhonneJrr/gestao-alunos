@@ -53,6 +53,7 @@ def gerar(sistema, mensagens, modelos=None):
                                         "dia_semana": {"type": "INTEGER"},
                                         "hora_inicio": {"type": "STRING"},
                                         "hora_fim": {"type": "STRING"},
+                                        "sala_id": {"type": "INTEGER"},
                                     },
                                 }},
                             },

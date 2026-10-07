@@ -152,8 +152,10 @@ def test_assistente_proposta_nomes_contexto_sem_alunos_e_sem_gravar(
     ]
     assert dados_contexto["disciplinas"][0] == {
         "id": disciplina_id, "nome": "Disciplina A", "carga_horaria": 40,
-        "professor_id": professor_a["usuario"]["id"], "professor_nome": "Professor A", "grade": [horario(5)],
+        "professor_id": professor_a["usuario"]["id"], "professor_nome": "Professor A",
+        "turma": None, "sala": None, "grade": [horario(5)],
     }
+    assert dados_contexto["turmas"] == [] and dados_contexto["salas"] == []
     assert db.listar_grade(disciplina_id) == [horario(5)]
     assert db.listar_aulas(disciplina_id) == aulas
     assert db.listar_ocupacoes(professor_a["usuario"]["id"]) == [ocupacao]
@@ -396,6 +398,157 @@ def test_conferencia_pura_janela_exata(item):
         assert regras.conferir_proposta(proposta, disciplinas, {1: []}, {}) == (proposta, [])
 
 
+
+# ---------------------------------------------------------------------------
+# Turma e sala no assistente
+# ---------------------------------------------------------------------------
+
+def na_sala(item, sala):
+    return {**item, "sala_id": sala["id"]}
+
+
+@pytest.fixture
+def escola_com_salas(professor_a, professor_b):
+    turma_1, turma_2 = db.inserir_turma("1º A"), db.inserir_turma("2º A")
+    sala_1, sala_2 = db.inserir_sala("Sala 101"), db.inserir_sala("Sala 102")
+    return {"t1": turma_1, "t2": turma_2, "s1": sala_1, "s2": sala_2,
+            "a": professor_a["disciplina"]["id"], "b": professor_b["disciplina"]["id"]}
+
+
+def test_assistente_contexto_inclui_turma_sala_e_listas_sem_dados_pessoais(
+    cliente, escola, professor_a, professor_b, escola_com_salas, criar_aluno_logado, monkeypatch,
+):
+    e = escola_com_salas
+    db.atualizar_disciplina(e["a"], turma_id=e["t1"]["id"], sala_id=e["s1"]["id"])
+    aluno, _ = criar_aluno_logado(nome="Aluno reservado", email="reservado@escola.com")
+    db.matricular(aluno["id"], e["a"])
+    chamadas = simular_proposta(monkeypatch, [])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200
+    sistema = chamadas[0][0]
+    contexto = json.loads(sistema.split("Contexto: ", 1)[1])
+    por_nome = {d["nome"]: d for d in contexto["disciplinas"]}
+    assert (por_nome["Disciplina A"]["turma"], por_nome["Disciplina A"]["sala"]) == ("1º A", "Sala 101")
+    assert (por_nome["Disciplina B"]["turma"], por_nome["Disciplina B"]["sala"]) == (None, None)
+    assert contexto["turmas"] == ["1º A", "2º A"]
+    assert contexto["salas"] == [{"id": e["s1"]["id"], "nome": "Sala 101"}, {"id": e["s2"]["id"], "nome": "Sala 102"}]
+    assert "nunca coloque duas disciplinas da mesma turma, nem na mesma sala, no mesmo dia e bloco" in sistema
+    assert "sala_id" in sistema
+    for texto in ("Aluno reservado", "reservado@escola.com", professor_a["usuario"]["email"], professor_b["usuario"]["email"]):
+        assert texto not in sistema
+
+
+def test_assistente_recusa_choque_de_turma_e_de_sala_e_aceita_o_caso_livre(
+    cliente, escola, professor_a, professor_b, escola_com_salas, monkeypatch,
+):
+    e = escola_com_salas
+    outra = db.inserir_disciplina("Redes", 40, professor_b["usuario"]["id"], e["t1"]["id"], e["s1"]["id"])
+    db.atualizar_disciplina(e["a"], turma_id=e["t1"]["id"], sala_id=e["s1"]["id"])
+    db.salvar_grade(outra["id"], [horario()])
+    # mesma turma e mesma sala, professores diferentes: vale a turma
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [horario()]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200 and resposta.json()["proposta"] == []
+    assert resposta.json()["recusados"] == [{"disciplina_id": e["a"], "disciplina_nome": "Disciplina A",
+        "motivo": "1º A já tem Redes neste horário (terça, 08:00–09:40)."}]
+    # outra turma, mesma sala: vale a sala
+    db.atualizar_disciplina(e["a"], turma_id=e["t2"]["id"])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.json()["recusados"][0]["motivo"] == (
+        "Sala 101 já está com Redes · 1º A neste horário (terça, 08:00–09:40).")
+    # sala do item diferente: nada em comum, mas o aviso geral (duas disciplinas no mesmo bloco) continua
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [na_sala(horario(), e["s2"])]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.json()["recusados"][0]["motivo"] == "Choca com Redes (terça, 08:00–09:40)."
+    # ancora positiva: outro bloco passa, com a sala do item na saida
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [na_sala(horario(2, "10:00", "11:40"), e["s2"])]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.json()["recusados"] == [] and len(resposta.json()["proposta"]) == 1
+    assert resposta.json()["proposta"][0]["itens"][0]["sala_id"] == e["s2"]["id"]
+
+
+def test_assistente_prioridade_ocupacao_professor_turma_sala(cliente, escola, professor_a, escola_com_salas, monkeypatch):
+    e = escola_com_salas
+    outra = db.inserir_disciplina("Redes", 40, professor_a["usuario"]["id"], e["t1"]["id"], e["s1"]["id"])
+    db.atualizar_disciplina(e["a"], turma_id=e["t1"]["id"], sala_id=e["s1"]["id"])
+    db.salvar_grade(outra["id"], [horario()])
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [horario()]}])
+
+    def motivo():
+        resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+        assert resposta.status_code == 200
+        return resposta.json()["recusados"][0]["motivo"]
+
+    # a ocupacao do professor vem antes de tudo
+    db.salvar_ocupacoes(professor_a["usuario"]["id"], [{**horario(), "motivo": "Outra escola"}])
+    assert motivo() == "Choca com um horário ocupado de Professor A (terça, 08:00–09:40: Outra escola)."
+    db.salvar_ocupacoes(professor_a["usuario"]["id"], [])
+    assert motivo() == "Professor A já dá Redes neste horário (terça, 08:00–09:40)."
+
+
+def test_assistente_devolve_sala_resolvida_em_cada_item(cliente, escola, professor_a, escola_com_salas, monkeypatch):
+    e = escola_com_salas
+    db.atualizar_disciplina(e["a"], sala_id=e["s1"]["id"])
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [
+        horario(2), na_sala(horario(3), e["s2"]), {**horario(4), "sala_id": None},
+    ]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200 and resposta.json()["recusados"] == []
+    itens = resposta.json()["proposta"][0]["itens"]
+    # sem sala_id (ou nulo) vale a sala da disciplina; com sala_id, a escolhida
+    assert [i["sala_id"] for i in itens] == [e["s1"]["id"], e["s2"]["id"], e["s1"]["id"]]
+    # item sem a chave sala_id (resposta do Gemini sem o campo opcional)
+    sem_chave = [{"dia_semana": 2, "hora_inicio": "08:00", "hora_fim": "09:40"}]
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": sem_chave}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.json()["proposta"][0]["itens"] == [{**sem_chave[0], "sala_id": e["s1"]["id"]}]
+    # disciplina sem sala: continua nulo
+    db.atualizar_disciplina(e["a"], sala_id=None)
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.json()["proposta"][0]["itens"][0]["sala_id"] is None
+
+
+def test_assistente_recusa_sala_que_nao_existe(cliente, escola, professor_a, escola_com_salas, monkeypatch):
+    e = escola_com_salas
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [{**horario(), "sala_id": 999}]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.status_code == 200 and resposta.json()["proposta"] == []
+    assert resposta.json()["recusados"][0]["motivo"] == "Sala não encontrada."
+    simular_proposta(monkeypatch, [{"disciplina_id": e["a"], "itens": [na_sala(horario(), e["s2"])]}])
+    resposta = cliente.post("/ia/grade", json={"mensagens": MENSAGENS}, headers=escola)
+    assert resposta.json()["recusados"] == [] and resposta.json()["proposta"][0]["itens"][0]["sala_id"] == e["s2"]["id"]
+
+
+def test_conferencia_pura_com_turma_e_sala_e_aviso_geral_quando_nada_em_comum():
+    disciplinas = [
+        {"id": 1, "nome": "A", "professor_id": None, "turma_id": 5, "turma_nome": "1º A", "sala_id": 7, "sala_nome": "Sala 101"},
+        {"id": 2, "nome": "B", "professor_id": None, "turma_id": 5, "turma_nome": "1º A", "sala_id": 8, "sala_nome": "Sala 102"},
+        {"id": 3, "nome": "C", "professor_id": None, "turma_id": 6, "turma_nome": "2º A", "sala_id": 7, "sala_nome": "Sala 101"},
+        {"id": 4, "nome": "D", "professor_id": None, "turma_id": 6, "turma_nome": "2º A", "sala_id": 9, "sala_nome": "Lab"},
+    ]
+    grades = {1: [horario()], 2: [], 3: [], 4: []}
+    salas = {7: "Sala 101", 8: "Sala 102", 9: "Lab"}
+    quando = "terça, 08:00–09:40"
+    for proposto, motivo in (
+        (2, f"1º A já tem A neste horário ({quando})."),
+        (3, f"Sala 101 já está com A · 1º A neste horário ({quando})."),
+        (4, f"Choca com A ({quando})."),
+    ):
+        aceitas, recusadas = regras.conferir_proposta(
+            [{"disciplina_id": proposto, "itens": [horario()]}], disciplinas, grades, {}, salas)
+        assert aceitas == [] and recusadas[0]["motivo"] == motivo
+    # a sala do item decide a mensagem: C na sala 8 (livre) cai no aviso geral, e a 7 e a ocupada
+    na_oito = [{"disciplina_id": 3, "itens": [{**horario(), "sala_id": 8}]}]
+    aceitas, recusadas = regras.conferir_proposta(na_oito, disciplinas, grades, {}, salas)
+    assert aceitas == [] and recusadas[0]["motivo"] == f"Choca com A ({quando})."
+    livre = [{"disciplina_id": 3, "itens": [{**horario(2, "10:00", "11:40"), "sala_id": 8}]}]
+    aceitas, recusadas = regras.conferir_proposta(livre, disciplinas, grades, {}, salas)
+    assert recusadas == [] and aceitas[0]["itens"][0]["sala_id"] == 8
+    # outro bloco: nao ha choque nenhum
+    outro = [{"disciplina_id": 2, "itens": [horario(2, "10:00", "11:40")]}]
+    assert regras.conferir_proposta(outro, disciplinas, grades, {}, salas)[1] == []
+
+
 # Nestes testes, somente o transporte urllib é simulado; gerar é a função real.
 @pytest.fixture
 def gerar_real(monkeypatch):
@@ -444,7 +597,7 @@ def test_gemini_corpo_papeis_parts_modelo_e_chave_so_no_cabecalho(monkeypatch, g
     item = proposta["items"]["properties"]["itens"]["items"]
     assert item["required"] == ["dia_semana", "hora_inicio", "hora_fim"]
     assert item["properties"] == {"dia_semana": {"type": "INTEGER"},
-        "hora_inicio": {"type": "STRING"}, "hora_fim": {"type": "STRING"}}
+        "hora_inicio": {"type": "STRING"}, "hora_fim": {"type": "STRING"}, "sala_id": {"type": "INTEGER"}}
     assert "chave-de-teste" not in requisicao.full_url and b"chave-de-teste" not in requisicao.data
 
 

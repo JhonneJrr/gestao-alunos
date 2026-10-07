@@ -156,9 +156,47 @@ def choque_grade(grade, ocupacoes, outras_grades, professor, disciplina=None):
     return None
 
 
-def conferir_proposta(proposta, disciplinas, grades, professores):
+def _motivo_com_outra_disciplina(itens, horarios, disciplina, outra, professor, salas):
+    # Motivo do primeiro choque entre os itens candidatos e a grade (horarios) de outra disciplina.
+    # Professor, turma e sala em comum têm texto próprio; sem nada em comum vale o aviso geral,
+    # porque o assistente não coloca duas disciplinas no mesmo dia e bloco.
+    nome = None
+    if professor is not None:
+        nome = professor["nome"] if professor["nome"] is not None else professor["email"]
+    for outro in horarios:
+        for item in itens:
+            if item["dia_semana"] != outro["dia_semana"] or not se_sobrepoem(item, outro):
+                continue
+            quando = f"{DIAS[outro['dia_semana'] - 1]}, {outro['hora_inicio']}–{outro['hora_fim']}"
+            sala_do_outro = outro.get("sala_id") if outro.get("sala_id") is not None else outra.get("sala_id")
+            motivo = motivo_de_choque(
+                _iguais(disciplina["professor_id"], outra["professor_id"]),
+                _iguais(disciplina.get("turma_id"), outra.get("turma_id")),
+                _iguais(item.get("sala_id"), sala_do_outro),
+                nome, {
+                    "disciplina_nome": outra["nome"], "turma_nome": outra.get("turma_nome"),
+                    "sala_nome": salas.get(sala_do_outro) or outra.get("sala_nome"),
+                }, quando,
+            )
+            return motivo if motivo is not None else f"Choca com {outra['nome']} ({quando})."
+    return None
+
+
+def _com_sala_resolvida(itens, disciplina):
+    # Item sem sala_id vale a sala da disciplina; a saída sempre mostra a sala que valeu.
+    resolvidos = []
+    for item in itens:
+        sala_id = item.get("sala_id") if item.get("sala_id") is not None else disciplina.get("sala_id")
+        resolvidos.append({**item, "sala_id": sala_id} if "sala_id" in item or sala_id is not None else item)
+    return resolvidos
+
+
+def conferir_proposta(proposta, disciplinas, grades, professores, salas=None):
+    # salas: {id: nome}, para recusar sala que não existe e citar o nome da sala nos motivos.
+    # Sem salas (None), o sala_id proposto não é conferido.
     blocos = [("08:00", "09:40"), ("10:00", "11:40"), ("13:30", "15:10"), ("15:30", "17:10")]
-    dias = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+    conferir_salas = salas is not None
+    salas = salas or {}
     por_id = {d["id"]: d for d in disciplinas}
     ultimas = {p["disciplina_id"]: i for i, p in enumerate(proposta)}
     normalizada = []
@@ -182,15 +220,20 @@ def conferir_proposta(proposta, disciplinas, grades, professores):
             if disciplina_id not in por_id:
                 continue
             disciplina = por_id[disciplina_id]
-            itens = candidata["itens"]
+            itens = _com_sala_resolvida(candidata["itens"], disciplina)
+            professor = professores[disciplina["professor_id"]] if disciplina["professor_id"] is not None else None
             motivo = None
             for item in itens:
                 if (item["dia_semana"] not in range(1, 6)
                         or (item["hora_inicio"], item["hora_fim"]) not in blocos):
                     motivo = "Horário fora da janela da escola (segunda a sexta, 08:00–17:10)."
                     break
-            if motivo is None and disciplina["professor_id"] is not None:
-                professor = professores[disciplina["professor_id"]]
+            if motivo is None and conferir_salas:
+                for item in itens:
+                    if item.get("sala_id") is not None and item["sala_id"] not in salas:
+                        motivo = "Sala não encontrada."
+                        break
+            if motivo is None and professor is not None:
                 motivo = choque_grade(itens, professor["ocupacoes"], [], professor)
             if motivo is None:
                 for outra in disciplinas:
@@ -203,19 +246,13 @@ def conferir_proposta(proposta, disciplinas, grades, professores):
                     else:
                         # Propostas posteriores sairão da grade atual.
                         continue
-                    for outro in horarios:
-                        # Reutiliza a comparação de horários da organização manual.
-                        if choque_grade(itens, [], [{**outro, "disciplina_nome": outra["nome"]}],
-                                        {"nome": "", "email": ""}) is not None:
-                            dia = dias[outro["dia_semana"] - 1]
-                            motivo = f"Choca com {outra['nome']} ({dia}, {outro['hora_inicio']}–{outro['hora_fim']})."
-                            break
+                    motivo = _motivo_com_outra_disciplina(itens, horarios, disciplina, outra, professor, salas)
                     if motivo is not None:
                         break
             if motivo is not None:
                 recusadas.append({"disciplina_id": disciplina_id, "disciplina_nome": disciplina["nome"], "motivo": motivo})
             else:
-                aceitas.append(candidata)
+                aceitas.append({**candidata, "itens": itens})
                 grades_aceitas[disciplina_id] = itens
         novos_recusados = {r["disciplina_id"] for r in recusadas} - ids_recusados
         if not novos_recusados:

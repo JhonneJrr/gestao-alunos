@@ -277,6 +277,7 @@ class IAHorarioProposto(BaseModel):
     dia_semana: int
     hora_inicio: str
     hora_fim: str
+    sala_id: Optional[int] = None
 
 
 class IAPropostaGerada(BaseModel):

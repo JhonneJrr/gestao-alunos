@@ -23,9 +23,16 @@ def sugerir_grade(dados: IAGradeEntrada):
     if semestre is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Não há semestre ativo.")
     disciplinas = db.consultar(
-        "SELECT id, nome, carga_horaria, professor_id FROM disciplinas WHERE semestre_id = %s ORDER BY id",
+        """SELECT d.id, d.nome, d.carga_horaria, d.professor_id, d.turma_id, d.sala_id,
+                  t.nome AS turma_nome, sa.nome AS sala_nome
+           FROM disciplinas d
+           LEFT JOIN turmas t ON t.id = d.turma_id
+           LEFT JOIN salas sa ON sa.id = d.sala_id
+           WHERE d.semestre_id = %s ORDER BY d.id""",
         (semestre["id"],),
     )
+    turmas = db.listar_turmas()
+    salas = db.listar_salas()
     professores = db.consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
     ocupacoes = db.ocupacoes_dos_professores([p["id"] for p in professores])
     por_professor = {}
@@ -42,15 +49,22 @@ def sugerir_grade(dados: IAGradeEntrada):
     grades = {d["id"]: db.listar_grade(d["id"]) for d in disciplinas}
     contexto = {
         "semestre": {"nome": semestre["nome"], "inicio": str(semestre["inicio"]), "fim": str(semestre["fim"])},
-        "disciplinas": [{**d, "professor_nome": nomes_contexto.get(d["professor_id"]), "grade": grades[d["id"]]}
-                        for d in disciplinas],
+        "disciplinas": [{
+            "id": d["id"], "nome": d["nome"], "carga_horaria": d["carga_horaria"], "professor_id": d["professor_id"],
+            "professor_nome": nomes_contexto.get(d["professor_id"]), "turma": d["turma_nome"], "sala": d["sala_nome"],
+            "grade": grades[d["id"]],
+        } for d in disciplinas],
         "professores": professores_contexto,
+        "turmas": [t["nome"] for t in turmas],
+        "salas": salas,
     }
     sistema = (
         "Você é o assistente de grade da escola. Responda em português do Brasil, de forma curta. "
         "Janela permitida: segunda a sexta (dias 1 a 5), nos blocos fixos "
         "08:00–09:40, 10:00–11:40, 13:30–15:10, 15:30–17:10. "
         "Só proponha horários dentro desses blocos. Nunca coloque duas disciplinas no mesmo dia e bloco. "
+        "Regra de turma e sala: nunca coloque duas disciplinas da mesma turma, nem na mesma sala, no mesmo dia e bloco. "
+        "Cada item pode trazer sala_id (id de uma sala da lista); sem sala_id vale a sala da disciplina. "
         "Nunca use horário ocupado do professor. Não mexa em disciplina que já tem grade, "
         "a não ser que a escola peça. proposta traz só as disciplinas cuja grade muda, "
         "cada uma com a lista COMPLETA de horários dela. Se não der para encaixar, explique na resposta. "
@@ -65,6 +79,7 @@ def sugerir_grade(dados: IAGradeEntrada):
             gerada = IAGradeGerada.model_validate(resultado)
             proposta, recusados = regras.conferir_proposta(
                 [p.model_dump() for p in gerada.proposta], disciplinas, grades, por_professor,
+                {s["id"]: s["nome"] for s in salas},
             )
             if not recusados or tentativa == 1:
                 break
