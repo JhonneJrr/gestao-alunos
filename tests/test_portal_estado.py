@@ -369,14 +369,16 @@ def test_matricula_sem_semestre_nao_derruba_estado(cliente, escola, professor_a,
         corpo = estado(cliente, headers)
         alunos = {a["id"]: a for a in corpo["alunos"]}
         disciplinas = {d["id"]: d for d in corpo["disciplinas"]}
-        assert disciplinas[legada["id"]]["nome"] == "Legada"
-        assert "semestre_id" not in disciplinas[legada["id"]]
+        # O estado mostra so as disciplinas do semestre exibido; a legada (sem semestre) fica de fora.
+        assert disciplinas[disciplina]["nome"] == "Disciplina A"
+        assert legada["id"] not in disciplinas
         assert alunos[normal["id"]]["semestre_historico"] == semestre["nome"]
         assert alunos[sem_semestre["id"]]["semestre_historico"] is None
-        assert {m["disciplina_id"] for m in corpo["matriculas"]} == {disciplina, legada["id"]}
+        assert {m["disciplina_id"] for m in corpo["matriculas"]} == {disciplina}
     proprio = estado(cliente, headers_aluno)
     assert proprio["alunos"][0]["semestre_historico"] is None
-    assert proprio["matriculas"] == [{"aluno_id": sem_semestre["id"], "disciplina_id": legada["id"]}]
+    assert proprio["matriculas"] == []
+    assert proprio["disciplinas"] == []
 
 
 def test_sem_nenhum_semestre_devolve_null(cliente, escola, semestre):

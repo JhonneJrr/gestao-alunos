@@ -1753,7 +1753,7 @@ def aulas_do_dia_no_semestre(data, semestre_id):
 
 
 def aulas_futuras_do_semestre(semestre_id, disciplina_id=None, professor_id=None):
-    # Sem semestre_id, confere todas as aulas futuras do professor; sala_id e a sala efetiva.
+    # Sem semestre_id, confere todas as aulas futuras do professor (menos as de semestre encerrado); sala_id e a sala efetiva.
     return consultar(
         """
         SELECT a.id, a.disciplina_id, a.data,
@@ -1770,6 +1770,7 @@ def aulas_futuras_do_semestre(semestre_id, disciplina_id=None, professor_id=None
              AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
         LEFT JOIN salas sa ON sa.id = COALESCE(p.sala_id, g.sala_id, d.sala_id)
         WHERE (%s IS NULL OR d.semestre_id = %s) AND a.data >= %s AND a.status = 'agendada'
+          AND NOT EXISTS (SELECT 1 FROM semestres s WHERE s.id = d.semestre_id AND s.encerrado_em IS NOT NULL)
           AND (%s IS NULL OR d.id = %s)
           AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY a.data, a.id

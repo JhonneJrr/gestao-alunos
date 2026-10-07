@@ -1147,6 +1147,7 @@ def test_cancelar_bloqueia_chamada_e_reativar_permite_mesma_chamada(cliente, pro
 def test_chamada_semestre_encerrado_da_409_e_aberto_da_204(cliente, prof, semestre, aula_existente):
     disciplina = db.inserir_disciplina("Python", 40)
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
+    db.matricular(aluno["id"], disciplina["id"])
     hoje = date.today()
     if aula_existente:
         db.executar("INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s)", (disciplina["id"], hoje))
@@ -1161,6 +1162,13 @@ def test_chamada_semestre_encerrado_da_409_e_aberto_da_204(cliente, prof, semest
     assert db.presencas_do_dia(disciplina["id"], hoje) == []
     db.executar("UPDATE semestres SET encerrado_em = NULL WHERE id = %s", (semestre["id"],))
     resposta = cliente.put(caminho, json=dados, headers=prof)
+    if not aula_existente:
+        # Sem aula prevista na data, a chamada nao cria aula: 409 e nada muda.
+        assert resposta.status_code == 409
+        assert resposta.json() == {"detail": "Não há aula prevista nessa data."}
+        assert db.listar_aulas(disciplina["id"]) == []
+        assert db.presencas_do_dia(disciplina["id"], hoje) == []
+        return
     assert resposta.status_code == 204
     assert db.presencas_do_dia(disciplina["id"], hoje) == dados["presencas"]
     assert len(db.listar_aulas(disciplina["id"])) == 1
