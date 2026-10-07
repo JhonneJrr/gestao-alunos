@@ -76,11 +76,15 @@ CREATE TABLE IF NOT EXISTS usuarios (
 ALTER TABLE disciplinas ADD COLUMN IF NOT EXISTS
 professor_id INTEGER NULL REFERENCES usuarios(id) ON DELETE SET NULL;
 
--- Turmas e salas da escola (a turma do aluno vem das disciplinas em que ele esta matriculado).
+-- Turmas e salas da escola; cada aluno pode pertencer a uma turma.
 CREATE TABLE IF NOT EXISTS turmas (
     id   SERIAL PRIMARY KEY,
     nome VARCHAR(40) NOT NULL UNIQUE
 );
+
+-- Alunos existentes ficam sem turma; a migracao nao cria matriculas.
+ALTER TABLE alunos ADD COLUMN IF NOT EXISTS
+turma_id INTEGER NULL REFERENCES turmas(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS salas (
     id   SERIAL PRIMARY KEY,

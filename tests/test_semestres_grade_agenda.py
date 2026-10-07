@@ -83,7 +83,7 @@ def test_pool_close_desfaz_transacao_e_nao_trava_truncate():
         with conexao.cursor() as cursor:
             fisica = cursor.connection
             cursor.execute("SELECT * FROM alunos")
-            assert cursor.fetchall() == [aluno]
+            assert cursor.fetchall() == [{k: v for k, v in aluno.items() if k != "turma_nome"}]
         assert fisica.info.transaction_status == TRANSACTION_STATUS_INTRANS
         conexao.close()
         assert not fisica.closed

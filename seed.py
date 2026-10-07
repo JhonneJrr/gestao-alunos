@@ -10,13 +10,13 @@ from datetime import date, timedelta
 import auth
 import db
 
-ALUNOS = [  # nome, idade, matricula, email
-    ("Ana Souza", 20, "2026001", "ana@escola.com"),
-    ("Bruno Lima", 22, "2026002", "bruno@escola.com"),
-    ("Carla Dias", 19, "2026003", "carla@escola.com"),
-    ("Diego Alves", 21, "2026004", "diego@escola.com"),
-    ("Eva Rocha", 23, "2026005", "eva@escola.com"),
-    ("Fabio Neri", 20, "2026006", "fabio@escola.com"),
+ALUNOS = [  # nome, idade, matricula, email, turma
+    ("Ana Souza", 20, "2026001", "ana@escola.com", "1º A"),
+    ("Bruno Lima", 22, "2026002", "bruno@escola.com", "1º A"),
+    ("Carla Dias", 19, "2026003", "carla@escola.com", "1º A"),
+    ("Diego Alves", 21, "2026004", "diego@escola.com", "2º A"),
+    ("Eva Rocha", 23, "2026005", "eva@escola.com", "3º A"),
+    ("Fabio Neri", 20, "2026006", "fabio@escola.com", "2º A"),
 ]
 DISCIPLINAS = [("Python", 40), ("Banco de Dados", 60), ("Algoritmos", 80), ("Redes", 30)]
 TURMAS = ["1º A", "2º A", "3º A"]
@@ -135,13 +135,13 @@ def popular():
         "dia_semana": 1, "hora_inicio": "08:00", "hora_fim": "12:00", "motivo": "Outra escola",
     }])
 
+    turmas = {nome: db.inserir_turma(nome) for nome in TURMAS}
     alunos = []
-    for nome, idade, matricula, email in ALUNOS:
-        aluno = db.inserir_aluno(nome, idade, matricula, 0)
+    for nome, idade, matricula, email, turma in ALUNOS:
+        aluno = db.inserir_aluno(nome, idade, matricula, 0, turma_id=turmas[turma]["id"])
         db.inserir_usuario(email, senha_hash, "aluno", aluno["id"])
         alunos.append(aluno)
 
-    turmas = {nome: db.inserir_turma(nome) for nome in TURMAS}
     salas = {nome: db.inserir_sala(nome) for nome in SALAS}
     professores = [carlos["id"], carlos["id"], marta["id"], None]
     disciplinas = [
@@ -151,12 +151,11 @@ def popular():
     for disciplina in disciplinas:
         db.inserir_avaliacao(disciplina["id"], "P1", 50)
         db.inserir_avaliacao(disciplina["id"], "P2", 50)
-        for aluno in alunos:
-            db.matricular(aluno["id"], disciplina["id"])
 
     for disciplina, grade in zip(disciplinas[:3], GRADES):  # Redes fica sem notas/aulas (mostra o estado vazio)
         p1, p2 = db.listar_avaliacoes(disciplina["id"])
-        for i, aluno in enumerate(alunos):
+        matriculados = [(i, a) for i, a in enumerate(alunos) if a["turma_id"] == disciplina["turma_id"]]
+        for i, aluno in matriculados:
             db.lancar_nota(p1["id"], aluno["id"], NOTAS[i][0])
             db.lancar_nota(p2["id"], aluno["id"], NOTAS[i][1])
         itens = [
@@ -183,7 +182,7 @@ def popular():
                 {"aluno_id": a["id"], "presente": (
                     numero % 3 == 0 if i == 2 else numero % 4 != 1 if i == 5 else True
                 )}
-                for i, a in enumerate(alunos)
+                for i, a in matriculados
             ]
             db.registrar_chamada(disciplina["id"], aula["data"], presencas)
 

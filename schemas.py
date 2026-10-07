@@ -28,14 +28,15 @@ class AlunoEntrada(BaseModel):
     matricula: str = Field(min_length=1, max_length=20)
     media: float = Field(default=0, ge=0, le=10)
     email: Optional[str] = Field(default=None, min_length=3, max_length=120)
+    turma_id: Optional[int] = None
 
 
 class AlunoAtualizacao(BaseModel):
     nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
     idade: Optional[int] = Field(default=None, ge=0, le=120)
     matricula: Optional[str] = Field(default=None, min_length=1, max_length=20)
-    media: Optional[float] = Field(default=None, ge=0, le=10)
     email: Optional[str] = Field(default=None, min_length=3, max_length=120)
+    turma_id: Optional[int] = None
 
     @field_validator("email", mode="before")
     @classmethod
@@ -47,7 +48,7 @@ class AlunoAtualizacao(BaseModel):
     @model_validator(mode="after")
     def validar_campos(self):
         campos = self.model_dump(exclude_unset=True)
-        for campo in ("nome", "matricula", "media"):
+        for campo in ("nome", "matricula"):
             if campo in campos and campos[campo] is None:
                 raise ValueError(f"{campo} não pode ser nulo")
         return self
@@ -59,10 +60,21 @@ class AlunoSaida(BaseModel):
     idade: Optional[int]
     matricula: str
     media: float
+    turma_id: Optional[int] = None
+    turma_nome: Optional[str] = None
 
 
 class AlunoCriacaoSaida(AlunoSaida):
     senha_provisoria_texto: Optional[str] = None
+
+
+class MatriculaMantida(BaseModel):
+    disciplina_id: int
+    disciplina_nome: str
+
+
+class AlunoAtualizacaoSaida(AlunoCriacaoSaida):
+    matriculas_mantidas: List[MatriculaMantida]
 
 
 # --------------------------------------------------------------------------

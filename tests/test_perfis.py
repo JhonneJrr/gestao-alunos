@@ -379,6 +379,10 @@ def test_alunos_lista_filtrada_sem_duplicar_com_busca_filtros_e_paginacao(client
         avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 100)
         for aluno, valor in notas:
             db.lancar_nota(avaliacao["id"], aluno["id"], valor)
+    disciplina_livre = db.inserir_disciplina("Notas do Livre", 40)
+    db.matricular(livre["id"], disciplina_livre["id"])
+    avaliacao_livre = db.inserir_avaliacao(disciplina_livre["id"], "P1", 100)
+    db.lancar_nota(avaliacao_livre["id"], livre["id"], 10)
     for headers, ids in (
         (professor_a["headers"], [ana["id"], caio["id"], davi["id"]]),
         (professor_b["headers"], [bia["id"], caio["id"]]),
@@ -858,7 +862,7 @@ def test_media_do_aluno_compartilhado_escopada_em_todas_as_leituras(cliente, esc
         else:
             itens = resposta.json()
         esperado = {"id": aluno["id"], "nome": "Ana", "idade": 20,
-                    "matricula": "2026001", "media": media}
+                    "matricula": "2026001", "media": media, "turma_id": None, "turma_nome": None}
         if rota.endswith("/frequencia"):
             esperado["percentual"] = 100 if disciplina == professor_a["disciplina"]["id"] else 0
         assert itens == [esperado]
@@ -882,6 +886,10 @@ def test_media_minima_e_paginacao_usam_media_do_professor_em_ordem_de_id(cliente
     ):
         for aluno, valor in notas:
             db.lancar_nota(avaliacao["id"], aluno["id"], valor)
+    disciplina_livre = db.inserir_disciplina("Notas do Livre", 40)
+    db.matricular(livre["id"], disciplina_livre["id"])
+    avaliacao_livre = db.inserir_avaliacao(disciplina_livre["id"], "P1", 100)
+    db.lancar_nota(avaliacao_livre["id"], livre["id"], 9)
     # A: Ana 7, Bia 8, Caio 2, Livre 0; global: Ana 4, Bia 9, Caio 6, Livre 9.
     for headers, esperados in (
         (professor_a["headers"], [(ana["id"], 7), (bia["id"], 8)]),

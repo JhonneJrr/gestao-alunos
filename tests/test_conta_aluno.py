@@ -62,7 +62,7 @@ def test_patch_email_cria_acesso_e_devolve_senha_uma_vez(cliente, prof):
     url = f"/alunos/{aluno['id']}"
     sem_email = cliente.patch(url, json={"idade": None}, headers=prof)
     assert sem_email.status_code == 200
-    assert sem_email.json() == {**aluno, "idade": None}
+    assert sem_email.json() == {**aluno, "idade": None, "matriculas_mantidas": []}
     assert db.consultar("SELECT * FROM usuarios WHERE aluno_id = %s", (aluno["id"],), um=True) is None
     resposta = cliente.patch(url, json={"email": "ANA@Escola.com", "nome": "Ana Silva"}, headers=prof)
     assert resposta.status_code == 200
@@ -223,7 +223,8 @@ def test_criar_aluno_com_email_login_provisorio(cliente, prof):
 def test_criar_aluno_sem_email_preserva_resposta_e_nao_cria_login(cliente, prof):
     resposta = cliente.post("/alunos", json={"nome": "Ana", "idade": 20, "matricula": "1"}, headers=prof)
     assert resposta.status_code == 201
-    assert resposta.json() == {"id": 1, "nome": "Ana", "idade": 20, "matricula": "1", "media": 0}
+    assert resposta.json() == {"id": 1, "nome": "Ana", "idade": 20, "matricula": "1", "media": 0,
+                               "turma_id": None, "turma_nome": None}
     assert db.consultar("SELECT COUNT(*) AS n FROM usuarios WHERE aluno_id = %s", (1,), um=True)["n"] == 0
 
 

@@ -191,7 +191,7 @@ def test_apagar_nota_recalcula_media_ponderada_geral_e_ultima_nota(cliente, prof
 @pytest.mark.parametrize("recurso,indice,invalido,valido", [
     ("alunos", 0, {"nome": None}, {"nome": "Bia"}),
     ("alunos", 0, {"matricula": None}, {"matricula": "2"}),
-    ("alunos", 0, {"media": None}, {"media": 8}),
+    ("alunos", 0, {"media": None}, {"idade": 22}),
     ("disciplinas", 1, {"nome": None}, {"nome": "Java"}),
     ("disciplinas", 1, {"carga_horaria": None}, {"carga_horaria": 60}),
     ("avisos", 2, {"titulo": None}, {"titulo": "Trabalho"}),

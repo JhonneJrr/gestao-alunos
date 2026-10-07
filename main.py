@@ -34,7 +34,7 @@ from routers import turmas_salas as rota_turmas_salas
 from routers import eventos as rota_eventos
 from routers import pedidos as rota_pedidos
 from routers.semestres import choque_da_grade, exigir_semestre_aberto
-from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
+from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, AlunoAtualizacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
 
 app = FastAPI(title="Gestão de Alunos")
 
@@ -75,13 +75,15 @@ def raiz():
 
 # ========================= ALUNOS =========================
 
-@app.post("/alunos", response_model=AlunoCriacaoSaida, response_model_exclude_none=True, status_code=status.HTTP_201_CREATED, dependencies=professor)
+@app.post("/alunos", response_model=AlunoCriacaoSaida, response_model_exclude_unset=True, status_code=status.HTTP_201_CREATED, dependencies=professor)
 def criar_aluno(aluno: AlunoEntrada):
+    validar_turma_e_sala(aluno.turma_id, None)
     senha = auth.gerar_senha_provisoria() if aluno.email is not None else None
     try:
         criado = db.inserir_aluno(
             aluno.nome, aluno.idade, aluno.matricula, aluno.media,
             aluno.email, auth.gerar_hash(senha) if senha is not None else None,
+            turma_id=aluno.turma_id,
         )
     except UniqueViolation as erro:
         if erro.diag.constraint_name == "usuarios_email_key":
@@ -122,7 +124,7 @@ def buscar_aluno(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     return aluno
 
 
-@app.patch("/alunos/{aluno_id}", response_model=AlunoCriacaoSaida, response_model_exclude_unset=True, dependencies=professor)
+@app.patch("/alunos/{aluno_id}", response_model=AlunoAtualizacaoSaida, response_model_exclude_unset=True, dependencies=professor)
 def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
     campos = aluno.model_dump(exclude_unset=True)
     if not campos:
@@ -132,6 +134,7 @@ def atualizar_aluno(aluno_id: int, aluno: AlunoAtualizacao):
     if db.buscar_aluno(aluno_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aluno não encontrado")
 
+    validar_turma_e_sala(aluno.turma_id, None)
     email = campos.pop("email", None)
     senha = None
     if email is not None:

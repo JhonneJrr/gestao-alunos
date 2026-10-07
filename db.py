@@ -337,6 +337,10 @@ def criar_tabelas():
         )
     """)
     cursor.execute("""
+        ALTER TABLE alunos ADD COLUMN IF NOT EXISTS
+        turma_id INTEGER NULL REFERENCES turmas(id) ON DELETE SET NULL
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS salas (
             id   SERIAL PRIMARY KEY,
             nome VARCHAR(60) NOT NULL UNIQUE
@@ -580,19 +584,29 @@ def salvar_grade(disciplina_id, itens):
 # CRUD de ALUNOS
 # --------------------------------------------------------------------------
 
-def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None):
+def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None, turma_id=None):
     conexao = conectar()
     try:
         cursor = conexao.cursor()
         cursor.execute(
             """
-            INSERT INTO alunos (nome, idade, matricula, media)
-            VALUES (%s, %s, %s, %s)
-            RETURNING *
+            INSERT INTO alunos (nome, idade, matricula, media, turma_id)
+            VALUES (%s, %s, %s, 0, %s)
+            RETURNING *, (SELECT nome FROM turmas WHERE id = alunos.turma_id) AS turma_nome
             """,
-            (nome, idade, matricula, media),
+            (nome, idade, matricula, turma_id),
         )
         aluno = cursor.fetchone()
+        # R1: aluno novo ainda nao tem notas; media recebida e ignorada.
+        if turma_id is not None:
+            cursor.execute("""
+                INSERT INTO matriculas (aluno_id, disciplina_id)
+                SELECT %s, d.id FROM disciplinas d
+                JOIN semestres s ON s.id = d.semestre_id
+                WHERE d.turma_id = %s AND s.encerrado_em IS NULL
+                ORDER BY d.id
+                ON CONFLICT DO NOTHING
+            """, (aluno["id"], turma_id))
         if email is not None:
             cursor.execute(
                 """
@@ -610,9 +624,10 @@ def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None):
 
 def _alunos_com_media(professor_id):
     if professor_id is None:
-        return "alunos", ()
+        return """(SELECT al.*, t.nome AS turma_nome FROM alunos al
+            LEFT JOIN turmas t ON t.id = al.turma_id)""", ()
     return """(
-        SELECT al.id, al.nome, al.idade, al.matricula, COALESCE((
+        SELECT al.id, al.nome, al.idade, al.matricula, al.turma_id, t.nome AS turma_nome, COALESCE((
             SELECT AVG(media_disciplina) FROM (
                 SELECT SUM(n.valor * a.peso)::float / SUM(a.peso) AS media_disciplina
                 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
@@ -622,6 +637,7 @@ def _alunos_com_media(professor_id):
             ) por_disciplina
         ), 0)::numeric(4,2) AS media
         FROM alunos al
+        LEFT JOIN turmas t ON t.id = al.turma_id
     )""", (professor_id,)
 
 
@@ -661,17 +677,51 @@ def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
     conexao = conectar()
     try:
         cursor = conexao.cursor()
+        campos.pop("media", None)
+        cursor.execute("SELECT turma_id FROM alunos WHERE id = %s FOR UPDATE", (aluno_id,))
+        atual = cursor.fetchone()
+        mantidas = []
+        if "turma_id" in campos and campos["turma_id"] != atual["turma_id"]:
+            # R2: so as disciplinas da turma antiga, no semestre ativo, podem sair.
+            cursor.execute("""
+                INSERT INTO matriculas (aluno_id, disciplina_id)
+                SELECT %s, d.id FROM disciplinas d
+                JOIN semestres s ON s.id = d.semestre_id
+                WHERE d.turma_id = %s AND s.encerrado_em IS NULL
+                ORDER BY d.id
+                ON CONFLICT DO NOTHING
+            """, (aluno_id, campos["turma_id"]))
+            cursor.execute("""
+                SELECT d.id AS disciplina_id, d.nome AS disciplina_nome,
+                    EXISTS (SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                            WHERE n.aluno_id = m.aluno_id AND a.disciplina_id = d.id)
+                    OR EXISTS (SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
+                               WHERE p.aluno_id = m.aluno_id AND a.disciplina_id = d.id) AS tem_historico
+                FROM matriculas m JOIN disciplinas d ON d.id = m.disciplina_id
+                JOIN semestres s ON s.id = d.semestre_id
+                WHERE m.aluno_id = %s AND d.turma_id = %s AND s.encerrado_em IS NULL
+                ORDER BY d.id
+            """, (aluno_id, atual["turma_id"]))
+            for disciplina in cursor.fetchall():
+                if disciplina["tem_historico"]:
+                    mantidas.append({"disciplina_id": disciplina["disciplina_id"],
+                                     "disciplina_nome": disciplina["disciplina_nome"]})
+                else:
+                    cursor.execute("DELETE FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s",
+                                   (aluno_id, disciplina["disciplina_id"]))
 
         if campos:
             colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
             valores = list(campos.values())
             valores.append(aluno_id)
             cursor.execute(
-                f"UPDATE alunos SET {colunas} WHERE id = %s RETURNING *",
+                f"""UPDATE alunos SET {colunas} WHERE id = %s
+                    RETURNING *, (SELECT nome FROM turmas WHERE id = alunos.turma_id) AS turma_nome""",
                 valores,
             )
         else:
-            cursor.execute("SELECT * FROM alunos WHERE id = %s", (aluno_id,))
+            cursor.execute("""SELECT al.*, t.nome AS turma_nome FROM alunos al
+                LEFT JOIN turmas t ON t.id = al.turma_id WHERE al.id = %s""", (aluno_id,))
         aluno = cursor.fetchone()
         if email is not None:
             cursor.execute(
@@ -686,6 +736,7 @@ def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
             )
             if cursor.rowcount == 0:
                 raise ValueError("Aluno vinculado a uma conta de equipe; não é possível alterar o acesso")
+        aluno["matriculas_mantidas"] = mantidas
         conexao.commit()
         cursor.close()
         return aluno
@@ -714,12 +765,13 @@ def professor_da_disciplina(disciplina_id):
 
 
 def inserir_disciplina(nome, carga_horaria, professor_id=None, turma_id=None, sala_id=None):
-    ativo = semestre_ativo()
-    if ativo is None:
-        raise ValueError("Crie um semestre antes")
     conexao = conectar()
     try:
         cursor = conexao.cursor()
+        cursor.execute("SELECT id FROM semestres WHERE encerrado_em IS NULL")
+        ativo = cursor.fetchone()
+        if ativo is None:
+            raise ValueError("Crie um semestre antes")
         cursor.execute(
             """
             INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id, turma_id, sala_id)
@@ -731,6 +783,16 @@ def inserir_disciplina(nome, carga_horaria, professor_id=None, turma_id=None, sa
             (nome, carga_horaria, ativo["id"], professor_id, turma_id, sala_id),
         )
         disciplina = cursor.fetchone()
+        # R3: a disciplina e as matriculas dos alunos da turma nascem juntas.
+        if turma_id is not None:
+            cursor.execute("""
+                INSERT INTO matriculas (aluno_id, disciplina_id)
+                SELECT al.id, d.id FROM alunos al JOIN disciplinas d ON d.turma_id = al.turma_id
+                JOIN semestres s ON s.id = d.semestre_id
+                WHERE d.id = %s AND s.encerrado_em IS NULL
+                ORDER BY al.id
+                ON CONFLICT DO NOTHING
+            """, (disciplina["id"],))
         conexao.commit()
         cursor.close()
         return disciplina
@@ -774,14 +836,44 @@ def buscar_disciplina(disciplina_id):
 
 
 def atualizar_disciplina(disciplina_id, **campos):
-    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-    return executar_retornando(
-        f"""UPDATE disciplinas SET {colunas} WHERE id = %s
-            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome,
-                      (SELECT nome FROM turmas WHERE id = disciplinas.turma_id) AS turma_nome,
-                      (SELECT nome FROM salas WHERE id = disciplinas.sala_id) AS sala_nome""",
-        tuple(campos.values()) + (disciplina_id,),
-    )
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT turma_id FROM disciplinas WHERE id = %s FOR UPDATE", (disciplina_id,))
+        atual = cursor.fetchone()
+        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+        cursor.execute(
+            f"""UPDATE disciplinas SET {colunas} WHERE id = %s
+                RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome,
+                          (SELECT nome FROM turmas WHERE id = disciplinas.turma_id) AS turma_nome,
+                          (SELECT nome FROM salas WHERE id = disciplinas.sala_id) AS sala_nome""",
+            tuple(campos.values()) + (disciplina_id,),
+        )
+        disciplina = cursor.fetchone()
+        if campos.get("turma_id") is not None and campos["turma_id"] != atual["turma_id"]:
+            # R4: limpar a turma nao altera matriculas; trocar so afeta o semestre ativo.
+            cursor.execute("""
+                INSERT INTO matriculas (aluno_id, disciplina_id)
+                SELECT al.id, d.id FROM alunos al JOIN disciplinas d ON d.turma_id = al.turma_id
+                JOIN semestres s ON s.id = d.semestre_id
+                WHERE d.id = %s AND s.encerrado_em IS NULL
+                ORDER BY al.id
+                ON CONFLICT DO NOTHING
+            """, (disciplina_id,))
+            cursor.execute("""
+                DELETE FROM matriculas m USING alunos al, disciplinas d, semestres s
+                WHERE m.aluno_id = al.id AND m.disciplina_id = d.id AND s.id = d.semestre_id
+                  AND d.id = %s AND al.turma_id = %s AND s.encerrado_em IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+                                  WHERE n.aluno_id = al.id AND a.disciplina_id = d.id)
+                  AND NOT EXISTS (SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
+                                  WHERE p.aluno_id = al.id AND a.disciplina_id = d.id)
+            """, (disciplina_id, atual["turma_id"]))
+        conexao.commit()
+        cursor.close()
+        return disciplina
+    finally:
+        conexao.close()
 
 
 def excluir_disciplina(disciplina_id):

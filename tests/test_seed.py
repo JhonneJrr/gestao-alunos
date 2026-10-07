@@ -26,7 +26,11 @@ def test_seed_cria_dados_navegaveis(cliente, dados_seed):
     ana = cliente.post("/auth/login", json={"email": "ana@escola.com", "senha": "escola123"}).json()
     headers_ana = {"Authorization": f"Bearer {ana['access_token']}"}
     assert cliente.get(f"/alunos/{ana['aluno_id']}/boletim", headers=headers_ana).json()
-    assert cliente.get("/avisos", headers=headers_ana).json()["total"] == 4
+    avisos_ana = cliente.get("/avisos", headers=headers_ana).json()
+    assert avisos_ana["total"] == 3
+    assert {a["titulo"] for a in avisos_ana["itens"]} == {
+        "Bem-vindos ao semestre", "Prova de Python", "Atividades de Python",
+    }
     assert cliente.get(f"/alunos/{ana['aluno_id']}", headers=prof).json()["media"] == 9
     assert db.consultar("SELECT COUNT(*) AS n FROM usuarios", um=True)["n"] == 9
     escola = cliente.get("/auth/me", headers=prof).json()
@@ -66,7 +70,11 @@ def test_seed_semestre_grades_e_aulas_relativos_a_hoje(dados_seed):
     assert {d["nome"] for d in disciplinas} == {*esperadas, "Redes"}
     for disciplina in disciplinas:
         assert disciplina["semestre_id"] == semestre["id"]
-        assert len(db.alunos_da_disciplina(disciplina["id"])) == 6
+        assert [a["nome"] for a in db.alunos_da_disciplina(disciplina["id"])] == {
+            "Python": ["Ana Souza", "Bruno Lima", "Carla Dias"],
+            "Banco de Dados": ["Ana Souza", "Bruno Lima", "Carla Dias"],
+            "Algoritmos": ["Diego Alves", "Fabio Neri"], "Redes": ["Eva Rocha"],
+        }[disciplina["nome"]]
         if disciplina["nome"] == "Redes":
             continue
         professor, itens = esperadas[disciplina["nome"]]
@@ -98,7 +106,7 @@ def test_seed_semestre_grades_e_aulas_relativos_a_hoje(dados_seed):
     assert db.listar_aulas(redes["id"]) == []
     assert python["professor_id"] == db.buscar_usuario_por_email("prof@escola.com")["id"]
     assert redes["professor_id"] is None
-    assert db.consultar("SELECT COUNT(*) AS n FROM presencas", um=True)["n"] == 324
+    assert db.consultar("SELECT COUNT(*) AS n FROM presencas", um=True)["n"] == 144
     assert db.consultar("""
         SELECT COUNT(*) AS n FROM presencas p JOIN aulas a ON a.id = p.aula_id
         WHERE a.disciplina_id = %s
@@ -111,9 +119,13 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
     assert [a["nome"] for a in alunos] == [
         "Ana Souza", "Bruno Lima", "Carla Dias", "Diego Alves", "Eva Rocha", "Fabio Neri",
     ]
+    alunos_por_disciplina = {
+        "Python": [0, 1, 2], "Banco de Dados": [0, 1, 2], "Algoritmos": [3, 5], "Redes": [4],
+    }
     for disciplina in db.listar_disciplinas()["itens"]:
         matriculados = db.alunos_da_disciplina(disciplina["id"])
-        assert [a["id"] for a in matriculados] == [a["id"] for a in alunos]
+        indices = alunos_por_disciplina[disciplina["nome"]]
+        assert [a["id"] for a in matriculados] == [alunos[i]["id"] for i in indices]
         assert [(a["nome"], a["peso"]) for a in db.listar_avaliacoes(disciplina["id"])] == [
             ("P1", 50), ("P2", 50),
         ]
@@ -124,10 +136,11 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
         for indice, aula in enumerate(passadas):
             presencas = db.presencas_do_dia(disciplina["id"], aula["data"])
             assert [p["aluno_id"] for p in presencas] == [a["id"] for a in matriculados]
-            assert [p["presente"] for p in presencas] == [
-                True, True, indice % 3 == 0, True, True, indice % 4 != 1,
-            ]
-        assert [a["presentes"] for a in db.frequencia_da_turma(disciplina["id"])] == [18, 18, 6, 18, 18, 13]
+            esperadas = [True, True, indice % 3 == 0, True, True, indice % 4 != 1]
+            assert [p["presente"] for p in presencas] == [esperadas[i] for i in indices]
+        assert [a["presentes"] for a in db.frequencia_da_turma(disciplina["id"])] == [
+            [18, 18, 6, 18, 18, 13][i] for i in indices
+        ]
 
     medias = db.medias_por_aluno()
     percentuais = db.percentuais_por_aluno()
@@ -136,24 +149,30 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
     assert painel["ranking"][0]["media_geral"] == 9.0
     assert painel["ranking"][0]["frequencia_geral"] == 100.0
     assert {a["nome"] for a in painel["alunos_em_risco"]} == {"Carla Dias", "Fabio Neri"}
-    for aluno, media, presentes in zip(alunos, [9.0, 6.0, 3.75, 8.5, 6.25, 4.75], [18, 18, 6, 18, 18, 13]):
+    materias_por_aluno = [
+        ["Python", "Banco de Dados"], ["Python", "Banco de Dados"], ["Python", "Banco de Dados"],
+        ["Algoritmos"], ["Redes"], ["Algoritmos"],
+    ]
+    notas_por_aluno = [(9.5, 8.5), (7.0, 5.0), (4.0, 3.5), (8.0, 9.0), (None, None), (5.0, 4.5)]
+    for i, (aluno, media, presentes) in enumerate(zip(alunos, [9.0, 6.0, 3.75, 8.5, None, 4.75], [18, 18, 6, 18, 0, 13])):
         boletim = regras.montar_boletim(db.linhas_boletim(aluno["id"]))
-        assert [m["media"] for m in boletim[:3]] == [media] * 3
-        assert [n["valor"] for m in boletim[:3] for n in m["notas"]] == {
-            "Ana Souza": [9.5, 8.5] * 3, "Bruno Lima": [7.0, 5.0] * 3,
-            "Carla Dias": [4.0, 3.5] * 3, "Diego Alves": [8.0, 9.0] * 3,
-            "Eva Rocha": [6.0, 6.5] * 3, "Fabio Neri": [5.0, 4.5] * 3,
-        }[aluno["nome"]]
-        assert boletim[3]["disciplina"]["nome"] == "Redes"
-        assert boletim[3]["media"] is None
-        assert [n["valor"] for n in boletim[3]["notas"]] == [None, None]
+        quantidade = len(materias_por_aluno[i])
+        assert [m["disciplina"]["nome"] for m in boletim] == materias_por_aluno[i]
+        assert [m["media"] for m in boletim] == [media] * quantidade
+        assert [n["valor"] for m in boletim for n in m["notas"]] == list(notas_por_aluno[i]) * quantidade
         frequencias = db.linhas_frequencia_aluno(aluno["id"])
-        assert [(f["aulas"], f["presentes"]) for f in frequencias] == [(18, presentes)] * 3 + [(0, 0)]
-        resumo = regras.resumo(medias[aluno["id"]], percentuais[aluno["id"]])
+        assert [(f["aulas"], f["presentes"]) for f in frequencias] == [
+            (0 if media is None else 18, presentes)
+        ] * quantidade
+        resumo = regras.resumo(medias.get(aluno["id"], []), percentuais[aluno["id"]])
         assert resumo["media_geral"] == media
-        assert resumo["frequencia_geral"] == pytest.approx(presentes / 18 * 100)
-        assert resumo["aprovado"] is (aluno["nome"] not in {"Carla Dias", "Fabio Neri"})
-        if aluno["nome"] in {"Bruno Lima", "Diego Alves", "Eva Rocha"}:
+        if media is None:
+            assert resumo["frequencia_geral"] is None and resumo["aprovado"] is None
+            assert aluno["media"] == 0
+        else:
+            assert resumo["frequencia_geral"] == pytest.approx(presentes / 18 * 100)
+            assert resumo["aprovado"] is (aluno["nome"] not in {"Carla Dias", "Fabio Neri"})
+        if aluno["nome"] in {"Bruno Lima", "Diego Alves"}:
             assert resumo["frequencia_geral"] >= 75
         if aluno["nome"] == "Carla Dias":
             assert resumo["media_geral"] == pytest.approx(3.8, abs=0.1)
@@ -205,6 +224,27 @@ def test_seed_cria_turmas_salas_e_vincula_as_disciplinas(dados_seed):
     }
     for disciplina in db.listar_disciplinas()["itens"]:
         assert (disciplina["turma_nome"], disciplina["sala_nome"]) == esperadas[disciplina["nome"]]
+    assert [(a["nome"], a["turma_nome"]) for a in db.listar_alunos()["itens"]] == [
+        ("Ana Souza", "1º A"), ("Bruno Lima", "1º A"), ("Carla Dias", "1º A"),
+        ("Diego Alves", "2º A"), ("Eva Rocha", "3º A"), ("Fabio Neri", "2º A"),
+    ]
+    assert db.consultar("""
+        SELECT m.aluno_id FROM matriculas m JOIN alunos al ON al.id = m.aluno_id
+        JOIN disciplinas d ON d.id = m.disciplina_id WHERE al.turma_id IS DISTINCT FROM d.turma_id
+    """) == []
+    assert db.consultar("SELECT COUNT(*) AS n FROM matriculas", um=True)["n"] == 9
+    assert db.consultar("""
+        SELECT n.aluno_id FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
+        WHERE NOT EXISTS (SELECT 1 FROM matriculas m
+                          WHERE m.aluno_id = n.aluno_id AND m.disciplina_id = a.disciplina_id)
+    """) == []
+    assert db.consultar("SELECT COUNT(*) AS n FROM notas", um=True)["n"] == 16
+    assert db.consultar("""
+        SELECT p.aluno_id FROM presencas p JOIN aulas a ON a.id = p.aula_id
+        WHERE NOT EXISTS (SELECT 1 FROM matriculas m
+                          WHERE m.aluno_id = p.aluno_id AND m.disciplina_id = a.disciplina_id)
+    """) == []
+    assert db.consultar("SELECT COUNT(*) AS n FROM presencas", um=True)["n"] == 144
 
 
 def test_seed_grade_sem_choque_de_professor_turma_sala_nem_ocupacao(dados_seed):
@@ -286,6 +326,9 @@ def test_seed_repetido_e_deterministico_e_nao_duplica(dados_seed):
             db.listar_turmas(), db.listar_salas(), db.listar_eventos({"perfil": "escola"}),
             db.listar_pedidos({"perfil": "escola"}),
             db.consultar("SELECT COUNT(*) AS n FROM aulas", um=True)["n"],
+            db.listar_alunos()["itens"], db.consultar("SELECT * FROM matriculas ORDER BY id"),
+            db.consultar("SELECT * FROM notas ORDER BY avaliacao_id, aluno_id"),
+            db.consultar("SELECT * FROM presencas ORDER BY aula_id, aluno_id"),
         )
 
     primeiro = retrato()
