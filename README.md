@@ -29,6 +29,7 @@ Configure as variáveis no ambiente ou em um `.env` local, ignorado pelo Git:
 | `CORS_ORIGINS` | Origens do front separadas por vírgula; para Vite local, `http://localhost:5173`. |
 | `TEST_DATABASE_URL` | URL exclusiva do banco de teste, por exemplo `postgresql://USUARIO:SENHA@localhost:5432/gestao_teste`. |
 | `SEED_SENHA` | Senha dos usuários de demonstração; padrão `escola123`. |
+| `DB_POOL_MAX` | Máximo de conexões abertas com o banco (pool); padrão `10`. |
 
 Com o PostgreSQL disponível e as variáveis configuradas, inicie a API:
 
