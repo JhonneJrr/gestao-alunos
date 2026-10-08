@@ -1,7 +1,7 @@
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from psycopg2.errors import UniqueViolation
+from psycopg2.errors import ForeignKeyViolation, UniqueViolation
 
 import auth
 import db
@@ -29,6 +29,17 @@ def criar_professor(dados: ProfessorEntrada):
 @router.get("/professores", response_model=List[ProfessorSaida], dependencies=escola)
 def listar_professores():
     return db.listar_professores()
+
+
+@router.delete("/professores/{professor_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=escola)
+def excluir_professor(professor_id: int):
+    try:
+        if not db.excluir_professor(professor_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Professor não encontrado")
+    except ValueError as erro:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(erro))
+    except ForeignKeyViolation:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Professor tem pedidos de aula ou avisos; não é possível excluir.")
 
 
 def buscar_professor(professor_id):

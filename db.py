@@ -1174,6 +1174,20 @@ def listar_professores():
     return professores
 
 
+def excluir_professor(professor_id):
+    from models import ProfessorOcupacao
+
+    with sessao() as s:
+        professor = s.get(Usuario, professor_id)
+        if professor is None or professor.perfil != "professor":
+            return False
+        if s.scalar(select(Disciplina.id).where(Disciplina.professor_id == professor_id).limit(1)) is not None:
+            raise ValueError("Professor tem disciplinas; troque o professor delas antes de excluir.")
+        s.execute(update(Aviso).where(Aviso.autor_id == professor_id).values(autor_id=None))
+        s.execute(delete(ProfessorOcupacao).where(ProfessorOcupacao.professor_id == professor_id))
+        return s.execute(delete(Usuario).where(Usuario.id == professor_id, Usuario.perfil == "professor")).rowcount > 0
+
+
 def ocupacoes_dos_professores(professor_ids):
     from models import ProfessorOcupacao
 
