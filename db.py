@@ -30,6 +30,8 @@ from psycopg2.extras import Json, RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
 
+import regras
+
 load_dotenv()
 
 CONFIG = {
@@ -480,12 +482,9 @@ def encerrar_semestre(semestre_id):
 
 
 def linhas_resumo_semestre(semestre_id):
-    return consultar(
+    linhas = consultar(
         """
         SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, m.aluno_id,
-               (SELECT SUM(n.valor * a.peso)::float / SUM(a.peso)
-                FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                WHERE a.disciplina_id = d.id AND n.aluno_id = m.aluno_id) AS media,
                (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id
                 AND au.status = 'agendada'
                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
@@ -498,6 +497,14 @@ def linhas_resumo_semestre(semestre_id):
         """,
         (semestre_id,),
     )
+    regra = buscar_regra_avaliacao()
+    medias = {}
+    for aluno_id in {l["aluno_id"] for l in linhas if l["aluno_id"] is not None}:
+        for materia in regras.montar_boletim(linhas_boletim(aluno_id), regra):
+            medias[(aluno_id, materia["disciplina"]["id"])] = materia["media"]
+    for linha in linhas:
+        linha["media"] = medias.get((linha["aluno_id"], linha["d_id"]))
+    return linhas
 
 
 # --------------------------------------------------------------------------
@@ -663,22 +670,14 @@ def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None, 
 
 
 def _alunos_com_media(professor_id):
-    if professor_id is None:
-        return """(SELECT al.*, t.nome AS turma_nome FROM alunos al
-            LEFT JOIN turmas t ON t.id = al.turma_id)""", ()
+    medias = {aluno_id: regras.media_simples(valores) for aluno_id, valores in medias_por_aluno(professor_id).items()}
     return """(
-        SELECT al.id, al.nome, al.idade, al.matricula, al.turma_id, t.nome AS turma_nome, COALESCE((
-            SELECT AVG(media_disciplina) FROM (
-                SELECT SUM(n.valor * a.peso)::float / SUM(a.peso) AS media_disciplina
-                FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                JOIN disciplinas d ON d.id = a.disciplina_id
-                WHERE n.aluno_id = al.id AND d.professor_id = %s
-                GROUP BY a.disciplina_id
-            ) por_disciplina
-        ), 0)::numeric(4,2) AS media
+        SELECT al.id, al.nome, al.idade, al.matricula, al.turma_id, t.nome AS turma_nome,
+               COALESCE(m.media, 0)::numeric(4,2) AS media
         FROM alunos al
         LEFT JOIN turmas t ON t.id = al.turma_id
-    )""", (professor_id,)
+        LEFT JOIN unnest(%s::integer[], %s::numeric[]) AS m(id, media) ON m.id = al.id
+    )""", (list(medias), list(medias.values()))
 
 
 def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10, professor_id=None):
@@ -1198,8 +1197,12 @@ def trocar_senha(usuario_id, senha_hash):
 # AVALIACOES E NOTAS
 # --------------------------------------------------------------------------
 
-def buscar_regra_avaliacao():
-    linha = consultar("SELECT dados FROM regra_avaliacao WHERE id = 1", um=True)
+def buscar_regra_avaliacao(cursor=None):
+    if cursor is None:
+        linha = consultar("SELECT dados FROM regra_avaliacao WHERE id = 1", um=True)
+    else:
+        cursor.execute("SELECT dados FROM regra_avaliacao WHERE id = 1")
+        linha = cursor.fetchone()
     if linha is not None:
         return linha["dados"]
     semestre = semestre_ativo()
@@ -1368,10 +1371,20 @@ def excluir_conselho(aluno_id, disciplina_id):
     executar("DELETE FROM conselho WHERE aluno_id = %s AND disciplina_id = %s", (aluno_id, disciplina_id))
 
 
-def inserir_avaliacao(disciplina_id, nome, peso):
+def listar_conselho(aluno_id=None, professor_id=None):
+    return consultar("""
+        SELECT c.aluno_id, c.disciplina_id FROM conselho c
+        JOIN disciplinas d ON d.id = c.disciplina_id
+        WHERE (%s IS NULL OR c.aluno_id = %s) AND (%s IS NULL OR d.professor_id = %s)
+        ORDER BY c.aluno_id, c.disciplina_id
+    """, (aluno_id, aluno_id, professor_id, professor_id))
+
+
+def inserir_avaliacao(disciplina_id, nome, peso, periodo_id=None, publicada=False):
     return executar_retornando(
-        "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING id, disciplina_id, nome, peso",
-        (disciplina_id, nome, peso),
+        """INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, publicada)
+        VALUES (%s, %s, %s, %s, %s) RETURNING id, disciplina_id, nome, peso""",
+        (disciplina_id, nome, peso, periodo_id, publicada),
     )
 
 
@@ -1446,20 +1459,12 @@ def aluno_matriculado(aluno_id, disciplina_id):
 
 
 def _recalcular_media(cursor, aluno_id):
-    # media do aluno = media simples das medias ponderadas de cada disciplina com nota
+    # Usa o mesmo cursor para enxergar a nota ainda não confirmada na transação.
+    materias = regras.montar_boletim(linhas_boletim(aluno_id, cursor=cursor), buscar_regra_avaliacao(cursor))
+    media = regras.media_simples([m["media"] for m in materias])
     cursor.execute(
-        """
-        UPDATE alunos SET media = COALESCE((
-            SELECT AVG(media_disciplina) FROM (
-                SELECT SUM(n.valor * a.peso)::float / SUM(a.peso) AS media_disciplina
-                FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                WHERE n.aluno_id = %s
-                GROUP BY a.disciplina_id
-            ) por_disciplina
-        ), 0)
-        WHERE id = %s
-        """,
-        (aluno_id, aluno_id),
+        "UPDATE alunos SET media = %s WHERE id = %s",
+        (media if media is not None else 0, aluno_id),
     )
 
 
@@ -1508,21 +1513,25 @@ def excluir_avaliacao(avaliacao_id):
     )
 
 
-def linhas_boletim(aluno_id, professor_id=None):
-    linhas = consultar(
-        """
-        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
-               a.id AS a_id, a.nome AS a_nome, a.peso::float AS peso, n.valor::float AS valor
+def linhas_boletim(aluno_id=None, professor_id=None, cursor=None):
+    consulta = """
+        SELECT m.aluno_id, d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
+               a.id AS a_id, a.nome AS a_nome, a.peso::float AS peso, n.valor::float AS valor,
+               a.periodo_id, a.tipo, a.item_id, a.publicada, a.prazo
         FROM matriculas m
         JOIN disciplinas d ON d.id = m.disciplina_id
         LEFT JOIN avaliacoes a ON a.disciplina_id = d.id
         LEFT JOIN notas n ON n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id
-        WHERE m.aluno_id = %s
+        WHERE (%s IS NULL OR m.aluno_id = %s)
           AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY d.id, a.id
-        """,
-        (aluno_id, professor_id, professor_id),
-    )
+        ORDER BY m.aluno_id, d.id, a.id
+        """
+    parametros = (aluno_id, aluno_id, professor_id, professor_id)
+    if cursor is None:
+        linhas = consultar(consulta, parametros)
+    else:
+        cursor.execute(consulta, parametros)
+        linhas = cursor.fetchall()
     for linha in linhas:
         if linha["peso"] is not None and linha["peso"].is_integer():
             linha["peso"] = int(linha["peso"])
@@ -1530,16 +1539,23 @@ def linhas_boletim(aluno_id, professor_id=None):
 
 
 def avaliacoes_pendentes(professor_id=None):
+    periodos = [p["id"] for p in buscar_regra_avaliacao()["periodos"] if not p["fechado"]]
     return consultar(
         """
-        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, a.id AS a_id, a.nome AS a_nome, a.peso
+        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, a.id AS a_id, a.nome AS a_nome, a.peso,
+               a.periodo_id, a.tipo, a.item_id, a.publicada, a.prazo
         FROM avaliacoes a
         JOIN disciplinas d ON d.id = a.disciplina_id
-        WHERE NOT EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
+        JOIN semestres s ON s.id = d.semestre_id
+        WHERE s.encerrado_em IS NULL AND a.periodo_id = ANY(%s)
+          AND EXISTS (
+              SELECT 1 FROM matriculas m WHERE m.disciplina_id = d.id
+              AND NOT EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id)
+          )
           AND (%s IS NULL OR d.professor_id = %s)
         ORDER BY d.id, a.id
         """,
-        (professor_id, professor_id),
+        (periodos, professor_id, professor_id),
     )
 
 
@@ -2077,20 +2093,15 @@ def contar_disciplinas(professor_id=None):
     )["n"]
 
 
-def medias_por_aluno(professor_id=None):
-    linhas = consultar(
-        """
-        SELECT n.aluno_id, SUM(n.valor * a.peso)::float / SUM(a.peso) AS media
-        FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-        JOIN disciplinas d ON d.id = a.disciplina_id
-        WHERE %s IS NULL OR d.professor_id = %s
-        GROUP BY n.aluno_id, a.disciplina_id
-        """,
-        (professor_id, professor_id),
-    )
+def medias_por_aluno(professor_id=None, so_publicadas=False):
+    regra = buscar_regra_avaliacao()
+    por_aluno = {}
+    for linha in linhas_boletim(professor_id=professor_id):
+        por_aluno.setdefault(linha["aluno_id"], []).append(linha)
     resultado = {}
-    for linha in linhas:
-        resultado.setdefault(linha["aluno_id"], []).append(linha["media"])
+    for aluno_id, linhas in por_aluno.items():
+        materias = regras.montar_boletim(linhas, regra, so_publicadas=so_publicadas)
+        resultado[aluno_id] = [m["media"] for m in materias]
     return resultado
 
 

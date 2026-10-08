@@ -682,11 +682,12 @@ class BoletimDaMateria(BaseModel):
     notas: List[NotaDaMateria]
     media: Optional[float]
     parcial: bool
+    situacao: str
 
 
 class AvaliacaoPendente(BaseModel):
     disciplina: DisciplinaAninhada
-    avaliacao: AvaliacaoResumo
+    avaliacao: AvaliacaoSaida
 
 
 # --------------------------------------------------------------------------
@@ -910,13 +911,15 @@ class PortalSemestreEncerradoSaida(SemestreSaida):
 
 class PortalEstadoSaida(BaseModel):
     usuario: UsuarioSaida
+    regra: RegraAvaliacao
+    conselho: List[PortalMatriculaSaida]
     semestre: Optional[SemestreSaida]
     semestres_encerrados: List[PortalSemestreEncerradoSaida]
     professores: List[PortalProfessorSaida]
     alunos: List[PortalAlunoSaida]
     disciplinas: List[PortalDisciplinaSaida]
     matriculas: List[PortalMatriculaSaida]
-    avaliacoes: List[AvaliacaoResumo]
+    avaliacoes: List[AvaliacaoSaida]
     notas: List[PortalNotaSaida]
     aulas: List[PortalAulaSaida]
     avisos: List[PortalAvisoSaida]

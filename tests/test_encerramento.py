@@ -53,8 +53,8 @@ def test_resumo_por_disciplina_com_medias_ponderadas_e_so_aulas_com_chamada(clie
     alunos = [db.inserir_aluno(nome, 20, str(i), 0) for i, nome in enumerate(("Ana", "Bia", "Cai"), 1)]
     for aluno in alunos:
         db.matricular(aluno["id"], python["id"])
-    p1 = db.inserir_avaliacao(python["id"], "P1", 40)
-    p2 = db.inserir_avaliacao(python["id"], "P2", 60)
+    p1 = db.inserir_avaliacao(python["id"], "P1", 40, periodo_id="p1")
+    p2 = db.inserir_avaliacao(python["id"], "P2", 60, periodo_id="p1")
     for aluno, notas in zip(alunos, ((9, 4), (9, 9), (0, 5))):
         db.lancar_nota(p1["id"], aluno["id"], notas[0])
         db.lancar_nota(p2["id"], aluno["id"], notas[1])
@@ -69,7 +69,7 @@ def test_resumo_por_disciplina_com_medias_ponderadas_e_so_aulas_com_chamada(clie
     cancelada = db.inserir_aula(python["id"], hoje + timedelta(days=1))
     db.atualizar_aula(cancelada["id"], status="cancelada")
     db.matricular(alunos[0]["id"], java["id"])
-    j1 = db.inserir_avaliacao(java["id"], "J1", 100)
+    j1 = db.inserir_avaliacao(java["id"], "J1", 100, periodo_id="p1")
     db.lancar_nota(j1["id"], alunos[0]["id"], 10)
     db.inserir_aula(java["id"], hoje)
     url = f"/semestres/{semestre['id']}/resumo"
@@ -80,7 +80,7 @@ def test_resumo_por_disciplina_com_medias_ponderadas_e_so_aulas_com_chamada(clie
         {"disciplina": {"id": python["id"], "nome": "Python", "carga_horaria": 40},
          "total_alunos": 3, "media_turma": 6, "frequencia_media": 75, "aprovados": 1, "reprovados": 2},
         {"disciplina": {"id": java["id"], "nome": "Java", "carga_horaria": 30},
-         "total_alunos": 1, "media_turma": 10, "frequencia_media": None, "aprovados": 0, "reprovados": 0},
+         "total_alunos": 1, "media_turma": 10, "frequencia_media": None, "aprovados": 1, "reprovados": 0},
         {"disciplina": {"id": vazia["id"], "nome": "Vazia", "carga_horaria": 20},
          "total_alunos": 0, "media_turma": None, "frequencia_media": None, "aprovados": 0, "reprovados": 0},
     ]
@@ -116,7 +116,7 @@ def _preparar_escrita(operacao, aluno, nome):
     disciplina_id = disciplina["id"]
     aluno_id = aluno["id"]
     hoje = dia_util(date.today())
-    avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 40)
+    avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 40, periodo_id="p1")
     aula = db.inserir_aula(disciplina_id, hoje, "08:00", "09:00")
     if operacao != "matricular":
         db.matricular(aluno_id, disciplina_id)
@@ -198,7 +198,9 @@ def test_escrita_funciona_aberto_e_da_409_encerrado_sem_mudar_leituras(cliente, 
     for leitura, conteudo in zip(leituras, antes):
         resposta = cliente.get(leitura, headers=prof)
         assert resposta.status_code == 200
-        if leitura != "/semestres":
+        if leitura == "/avaliacoes/pendentes":
+            assert resposta.json() == []
+        elif leitura != "/semestres":
             assert resposta.content == conteudo
         else:
             assert resposta.json()[0]["encerrado_em"] is not None

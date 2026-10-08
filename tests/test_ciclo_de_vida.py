@@ -149,8 +149,8 @@ def test_apagar_nota_404_e_com_nota_204_preserva_outras_notas(cliente, prof, cen
     outro = db.inserir_aluno("Bia", 21, "2", 0)
     db.matricular(aluno["id"], disciplina["id"])
     db.matricular(outro["id"], disciplina["id"])
-    avaliacao = db.inserir_avaliacao(disciplina["id"], "P1", 40)
-    outra = db.inserir_avaliacao(disciplina["id"], "P2", 60)
+    avaliacao = db.inserir_avaliacao(disciplina["id"], "P1", 40, periodo_id="p1")
+    outra = db.inserir_avaliacao(disciplina["id"], "P2", 60, periodo_id="p1")
     db.lancar_nota(avaliacao["id"], outro["id"], 9)
     db.lancar_nota(outra["id"], aluno["id"], 6)
     url = f"/avaliacoes/{avaliacao['id']}/notas/{aluno['id']}"
@@ -170,11 +170,11 @@ def test_apagar_nota_404_e_com_nota_204_preserva_outras_notas(cliente, prof, cen
 def test_apagar_nota_recalcula_media_ponderada_geral_e_ultima_nota(cliente, prof, cenario):
     aluno, disciplina, _ = cenario
     db.matricular(aluno["id"], disciplina["id"])
-    p1 = db.inserir_avaliacao(disciplina["id"], "P1", 40)
-    p2 = db.inserir_avaliacao(disciplina["id"], "P2", 60)
+    p1 = db.inserir_avaliacao(disciplina["id"], "P1", 40, periodo_id="p1")
+    p2 = db.inserir_avaliacao(disciplina["id"], "P2", 60, periodo_id="p1")
     outra = db.inserir_disciplina("Java", 30)
     db.matricular(aluno["id"], outra["id"])
-    j1 = db.inserir_avaliacao(outra["id"], "J1", 100)
+    j1 = db.inserir_avaliacao(outra["id"], "J1", 100, periodo_id="p1")
     db.lancar_nota(p1["id"], aluno["id"], 10)
     db.lancar_nota(p2["id"], aluno["id"], 5)
     db.lancar_nota(j1["id"], aluno["id"], 9)

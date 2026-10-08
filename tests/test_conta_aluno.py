@@ -378,19 +378,19 @@ def exportacao(conta):
     aluno = conta[0]
     disciplina = db.inserir_disciplina("Programação; Python", 40)
     db.matricular(aluno["id"], disciplina["id"])
-    p1 = db.inserir_avaliacao(disciplina["id"], 'Prova "A"', 40)
-    p2 = db.inserir_avaliacao(disciplina["id"], "P2", 60)
+    p1 = db.inserir_avaliacao(disciplina["id"], 'Prova "A"', 40, periodo_id="p1")
+    p2 = db.inserir_avaliacao(disciplina["id"], "P2", 60, periodo_id="p1")
     db.lancar_nota(p1["id"], aluno["id"], 10)
     db.lancar_nota(p2["id"], aluno["id"], 5)
     sem_notas = db.inserir_disciplina("Java", 30)
     db.matricular(aluno["id"], sem_notas["id"])
-    db.inserir_avaliacao(sem_notas["id"], "Trabalho", 100)
+    db.inserir_avaliacao(sem_notas["id"], "Trabalho", 100, periodo_id="p1")
     sem_avaliacoes = db.inserir_disciplina("Sem avaliações", 20)
     db.matricular(aluno["id"], sem_avaliacoes["id"])
     parcial = db.inserir_disciplina("Parcial", 20)
     db.matricular(aluno["id"], parcial["id"])
-    primeira = db.inserir_avaliacao(parcial["id"], "P1", 40)
-    db.inserir_avaliacao(parcial["id"], "P2", 60)
+    primeira = db.inserir_avaliacao(parcial["id"], "P1", 40, periodo_id="p1")
+    db.inserir_avaliacao(parcial["id"], "P2", 60, periodo_id="p1")
     db.lancar_nota(primeira["id"], aluno["id"], 8)
     outro = db.inserir_aluno("Bia; Souza", 21, "2", 0)
     db.matricular(outro["id"], disciplina["id"])
@@ -411,13 +411,13 @@ def test_boletim_csv_bom_cabecalho_notas_media_e_campos_vazios(cliente, prof, co
     assert resposta.headers["content-disposition"] == f'attachment; filename="boletim-{aluno["id"]}.csv"'
     linhas = list(csv.reader(io.StringIO(resposta.content.decode("utf-8-sig")), delimiter=";"))
     assert linhas == [
-        ["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial"],
-        ["Programação; Python", 'Prova "A"', "40", "10.0", "7.0", "Não"],
-        ["Programação; Python", "P2", "60", "5.0", "7.0", "Não"],
-        ["Java", "Trabalho", "100", "", "", "Não"],
-        ["Sem avaliações", "", "", "", "", "Não"],
-        ["Parcial", "P1", "40", "8.0", "8.0", "Sim"],
-        ["Parcial", "P2", "60", "", "8.0", "Sim"],
+        ["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial", "Situação"],
+        ["Programação; Python", 'Prova "A"', "40", "10.0", "7.0", "Sim", "Abaixo da frequência"],
+        ["Programação; Python", "P2", "60", "5.0", "7.0", "Sim", "Abaixo da frequência"],
+        ["Java", "Trabalho", "100", "", "", "Não", "Sem nota"],
+        ["Sem avaliações", "", "", "", "", "Não", "Sem nota"],
+        ["Parcial", "P1", "40", "8.0", "8.0", "Sim", "Na média"],
+        ["Parcial", "P2", "60", "", "8.0", "Sim", "Na média"],
     ]
     assert aluno["senha_provisoria_texto"] not in resposta.text
 

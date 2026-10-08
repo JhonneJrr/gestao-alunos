@@ -115,6 +115,9 @@ def test_seed_semestre_grades_e_aulas_relativos_a_hoje(dados_seed):
 
 def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
     hoje = date.today()
+    regra = db.buscar_regra_avaliacao()
+    assert db.consultar("SELECT dados FROM regra_avaliacao WHERE id = 1", um=True)["dados"] == regra
+    assert [p["fechado"] for p in regra["periodos"]] == [False, False]
     alunos = db.listar_alunos()["itens"]
     assert [a["nome"] for a in alunos] == [
         "Ana Souza", "Bruno Lima", "Carla Dias", "Diego Alves", "Eva Rocha", "Fabio Neri",
@@ -126,9 +129,15 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
         matriculados = db.alunos_da_disciplina(disciplina["id"])
         indices = alunos_por_disciplina[disciplina["nome"]]
         assert [a["id"] for a in matriculados] == [alunos[i]["id"] for i in indices]
-        assert [(a["nome"], a["peso"]) for a in db.listar_avaliacoes(disciplina["id"])] == [
-            ("P1", 50), ("P2", 50),
+        avaliacoes = db.listar_avaliacoes(disciplina["id"])
+        assert len(avaliacoes) == 7
+        obrigatorias = [a for a in avaliacoes if a["tipo"] == "obrigatoria"]
+        assert [(a["periodo_id"], a["nome"], a["peso"], a["publicada"]) for a in obrigatorias] == [
+            ("p1", "P1", 1, True), ("p1", "P2", 1, True),
+            ("p2", "P1", 1, False), ("p2", "P2", 1, False),
         ]
+        assert obrigatorias[-1]["prazo"] == hoje + timedelta(days=14)
+        assert all(a["publicada"] for a in avaliacoes if a["periodo_id"] == "p1")
         if disciplina["nome"] == "Redes":
             continue
         passadas = [a for a in db.listar_aulas(disciplina["id"]) if a["data"] < hoje]
@@ -144,7 +153,7 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
 
     medias = db.medias_por_aluno()
     percentuais = db.percentuais_por_aluno()
-    painel = regras.montar_dashboard(db.todos_alunos_resumo(), medias, percentuais)
+    painel = regras.montar_dashboard(db.todos_alunos_resumo(), medias, percentuais, regra)
     assert painel["ranking"][0]["nome"] == "Ana Souza"
     assert painel["ranking"][0]["media_geral"] == 9.0
     assert painel["ranking"][0]["frequencia_geral"] == 100.0
@@ -153,33 +162,43 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
         ["Python", "Banco de Dados"], ["Python", "Banco de Dados"], ["Python", "Banco de Dados"],
         ["Algoritmos"], ["Redes"], ["Algoritmos"],
     ]
-    notas_por_aluno = [(9.5, 8.5), (7.0, 5.0), (4.0, 3.5), (8.0, 9.0), (None, None), (5.0, 4.5)]
-    for i, (aluno, media, presentes) in enumerate(zip(alunos, [9.0, 6.0, 3.75, 8.5, None, 4.75], [18, 18, 6, 18, 0, 13])):
-        boletim = regras.montar_boletim(db.linhas_boletim(aluno["id"]))
+    notas_por_aluno = [
+        [9.5, 8.5, None, 9, 9, None, None], [7, 5, None, 6.5, 5.5, None, None],
+        [4, 3.5, None, 3.5, 4, None, None], [8, 9, None, 7.5, 9.5, None, None],
+        [6, 6.5, None, 5.5, 7, None, None], [5, 4.5, None, 4.5, 5, None, None],
+    ]
+    medias_disciplinas = [[9, 9], [6, 6], [4.9, 3.8], [8.5], [6.3], [4.8]]
+    for i, (aluno, media, presentes) in enumerate(zip(alunos, [9, 6, 4.35, 8.5, 6.3, 4.8], [18, 18, 6, 18, 0, 13])):
+        boletim = regras.montar_boletim(db.linhas_boletim(aluno["id"]), regra)
         quantidade = len(materias_por_aluno[i])
         assert [m["disciplina"]["nome"] for m in boletim] == materias_por_aluno[i]
-        assert [m["media"] for m in boletim] == [media] * quantidade
-        assert [n["valor"] for m in boletim for n in m["notas"]] == list(notas_por_aluno[i]) * quantidade
+        assert [m["media"] for m in boletim] == medias_disciplinas[i]
+        esperadas = notas_por_aluno[i] * quantidade
+        if i == 2:
+            esperadas[2] = 8
+        assert [n["valor"] for m in boletim for n in m["notas"]] == esperadas
         frequencias = db.linhas_frequencia_aluno(aluno["id"])
         assert [(f["aulas"], f["presentes"]) for f in frequencias] == [
-            (0 if media is None else 18, presentes)
+            (0 if i == 4 else 18, presentes)
         ] * quantidade
-        resumo = regras.resumo(medias.get(aluno["id"], []), percentuais[aluno["id"]])
+        resumo = regras.resumo(medias.get(aluno["id"], []), percentuais[aluno["id"]], regra)
         assert resumo["media_geral"] == media
-        if media is None:
-            assert resumo["frequencia_geral"] is None and resumo["aprovado"] is None
-            assert aluno["media"] == 0
+        if i == 4:
+            assert resumo["frequencia_geral"] is None and resumo["aprovado"] is True
+            assert aluno["media"] == 6.3
         else:
             assert resumo["frequencia_geral"] == pytest.approx(presentes / 18 * 100)
             assert resumo["aprovado"] is (aluno["nome"] not in {"Carla Dias", "Fabio Neri"})
         if aluno["nome"] in {"Bruno Lima", "Diego Alves"}:
             assert resumo["frequencia_geral"] >= 75
         if aluno["nome"] == "Carla Dias":
-            assert resumo["media_geral"] == pytest.approx(3.8, abs=0.1)
+            assert resumo["media_geral"] == 4.35
             assert resumo["frequencia_geral"] < 75
         if aluno["nome"] == "Fabio Neri":
             assert resumo["media_geral"] < 6
             assert resumo["frequencia_geral"] == pytest.approx(75, abs=3)
+    python = db.consultar("SELECT id FROM disciplinas WHERE nome = 'Python'", um=True)
+    assert db.listar_conselho() == [{"aluno_id": alunos[2]["id"], "disciplina_id": python["id"]}]
 
 
 def test_seed_preserva_avisos_e_acrescenta_autores_por_disciplina(dados_seed):
@@ -238,7 +257,7 @@ def test_seed_cria_turmas_salas_e_vincula_as_disciplinas(dados_seed):
         WHERE NOT EXISTS (SELECT 1 FROM matriculas m
                           WHERE m.aluno_id = n.aluno_id AND m.disciplina_id = a.disciplina_id)
     """) == []
-    assert db.consultar("SELECT COUNT(*) AS n FROM notas", um=True)["n"] == 16
+    assert db.consultar("SELECT COUNT(*) AS n FROM notas", um=True)["n"] == 37
     assert db.consultar("""
         SELECT p.aluno_id FROM presencas p JOIN aulas a ON a.id = p.aula_id
         WHERE NOT EXISTS (SELECT 1 FROM matriculas m

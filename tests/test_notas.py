@@ -73,8 +73,8 @@ def test_excluir_avaliacao_com_nota_409_sem_nota_204(cliente, prof):
 
 def test_boletim_media_ponderada_e_parcial(cliente, prof):
     aluno, d = _cenario()
-    p1 = db.inserir_avaliacao(d["id"], "P1", 40)
-    p2 = db.inserir_avaliacao(d["id"], "P2", 60)
+    p1 = db.inserir_avaliacao(d["id"], "P1", 40, periodo_id="p1")
+    p2 = db.inserir_avaliacao(d["id"], "P2", 60, periodo_id="p2")
     cliente.put(f"/avaliacoes/{p1['id']}/notas/{aluno['id']}", json={"valor": 10}, headers=prof)
     materia = cliente.get(f"/alunos/{aluno['id']}/boletim", headers=prof).json()[0]
     assert materia["disciplina"]["nome"] == "Python"
@@ -82,7 +82,7 @@ def test_boletim_media_ponderada_e_parcial(cliente, prof):
     assert [n["valor"] for n in materia["notas"]] == [10, None]
     cliente.put(f"/avaliacoes/{p2['id']}/notas/{aluno['id']}", json={"valor": 5}, headers=prof)
     materia = cliente.get(f"/alunos/{aluno['id']}/boletim", headers=prof).json()[0]
-    assert materia["media"] == 7.0 and materia["parcial"] is False
+    assert materia["media"] == 7.5 and materia["parcial"] is False
 
 
 def test_boletim_vazio_e_404(cliente, prof):
@@ -110,8 +110,8 @@ def test_permissoes_do_boletim_e_das_notas(cliente, prof, criar_aluno_logado):
 
 def test_avaliacoes_pendentes(cliente, prof):
     aluno, d = _cenario()
-    p1 = db.inserir_avaliacao(d["id"], "P1", 40)
-    db.inserir_avaliacao(d["id"], "P2", 40)
+    p1 = db.inserir_avaliacao(d["id"], "P1", 40, periodo_id="p1")
+    db.inserir_avaliacao(d["id"], "P2", 40, periodo_id="p1")
     cliente.put(f"/avaliacoes/{p1['id']}/notas/{aluno['id']}", json={"valor": 5}, headers=prof)
     pendentes = cliente.get("/avaliacoes/pendentes", headers=prof).json()
     assert [p["avaliacao"]["nome"] for p in pendentes] == ["P2"]
@@ -120,11 +120,11 @@ def test_avaliacoes_pendentes(cliente, prof):
 
 def test_lancar_nota_atualiza_a_media_do_aluno(cliente, prof):
     aluno, d = _cenario()
-    p1 = db.inserir_avaliacao(d["id"], "P1", 40)
-    p2 = db.inserir_avaliacao(d["id"], "P2", 60)
+    p1 = db.inserir_avaliacao(d["id"], "P1", 40, periodo_id="p1")
+    p2 = db.inserir_avaliacao(d["id"], "P2", 60, periodo_id="p1")
     java = db.inserir_disciplina("Java", 30)
     db.matricular(aluno["id"], java["id"])
-    j1 = db.inserir_avaliacao(java["id"], "J1", 100)
+    j1 = db.inserir_avaliacao(java["id"], "J1", 100, periodo_id="p1")
 
     def media():
         return cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"]
@@ -146,10 +146,10 @@ def test_lancar_nota_atualiza_a_media_do_aluno(cliente, prof):
 
 def test_excluir_disciplina_recalcula_a_media(cliente, prof):
     aluno, d = _cenario()
-    p1 = db.inserir_avaliacao(d["id"], "P1", 100)
+    p1 = db.inserir_avaliacao(d["id"], "P1", 100, periodo_id="p1")
     java = db.inserir_disciplina("Java", 30)
     db.matricular(aluno["id"], java["id"])
-    j1 = db.inserir_avaliacao(java["id"], "J1", 100)
+    j1 = db.inserir_avaliacao(java["id"], "J1", 100, periodo_id="p1")
     cliente.put(f"/avaliacoes/{p1['id']}/notas/{aluno['id']}", json={"valor": 6}, headers=prof)
     cliente.put(f"/avaliacoes/{j1['id']}/notas/{aluno['id']}", json={"valor": 10}, headers=prof)
     assert cliente.get(f"/alunos/{aluno['id']}", headers=prof).json()["media"] == 8

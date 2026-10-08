@@ -14,6 +14,8 @@ router = APIRouter(tags=["portal"])
 def estado_do_portal(usuario=Depends(auth.usuario_atual)):
     professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
     aluno_id = usuario["aluno_id"] if usuario["perfil"] == "aluno" else None
+    regra = db.buscar_regra_avaliacao()
+    so_publicadas = usuario["perfil"] == "aluno"
 
     semestres = db.listar_semestres()
     encerrados = sorted(
@@ -28,6 +30,7 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
     if usuario["perfil"] == "aluno" and aluno_id is None:
         return {
             "usuario": quem_sou_eu(usuario), "semestre": semestre,
+            "regra": regra, "conselho": [],
             "semestres_encerrados": [], "professores": [], "alunos": [],
             "disciplinas": [], "matriculas": [], "avaliacoes": [], "notas": [],
             "aulas": [], "avisos": [], "metricas": [],
@@ -48,7 +51,15 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         if usuario["perfil"] != "aluno":
             auth.exigir_professor_da_disciplina(disciplina["id"], usuario)
         disciplina["grade"] = db.listar_grade(disciplina["id"])
+        if semestre["encerrado_em"] is None:
+            db.sincronizar_avaliacoes(disciplina["id"])
         avaliacoes.extend(db.listar_avaliacoes(disciplina["id"]))
+    if so_publicadas:
+        avaliacoes = [a for a in avaliacoes if a["publicada"]]
+    conselho = [
+        c for c in db.listar_conselho(aluno_id=aluno_id, professor_id=professor_id)
+        if c["disciplina_id"] in disciplinas_por_id
+    ]
 
     if usuario["perfil"] == "aluno":
         alunos = [db.buscar_aluno(aluno_id)]
@@ -68,7 +79,9 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
         aluno["semestre_historico"] = None
         materias = regras.montar_boletim([
             l for l in db.linhas_boletim(aluno["id"], professor_id=professor_id) if l["d_id"] in disciplinas_por_id
-        ])
+        ], regra, so_publicadas=so_publicadas)
+        if so_publicadas:
+            aluno["media"] = regras.media_simples([m["media"] for m in materias]) or 0
         frequencias = {
             l["d_id"]: (l["presentes"], l["aulas"])
             for l in db.linhas_frequencia_aluno(aluno["id"], professor_id=professor_id)
@@ -93,7 +106,7 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
             })
         metricas.append({
             "aluno_id": aluno["id"], "disciplinas": metricas_disciplinas,
-            **regras.resumo([m["media"] for m in materias], list(frequencias.values())),
+            **regras.resumo([m["media"] for m in materias], list(frequencias.values()), regra),
         })
 
     aulas = db.aulas_das_disciplinas(disciplinas_por_id)
@@ -126,6 +139,7 @@ def estado_do_portal(usuario=Depends(auth.usuario_atual)):
 
     return {
         "usuario": quem_sou_eu(usuario), "semestre": semestre,
+        "regra": regra, "conselho": conselho,
         "semestres_encerrados": semestres_encerrados, "professores": professores,
         "alunos": alunos, "disciplinas": disciplinas, "matriculas": matriculas,
         "avaliacoes": avaliacoes, "notas": notas, "aulas": aulas,

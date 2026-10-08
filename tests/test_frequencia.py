@@ -76,7 +76,7 @@ def test_frequencia_ignora_aulas_sem_chamada_e_canceladas(cliente, prof, semestr
     disciplina = db.inserir_disciplina("Python", 40)
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     db.matricular(aluno["id"], disciplina["id"])
-    avaliacao = db.inserir_avaliacao(disciplina["id"], "P1", 100)
+    avaliacao = db.inserir_avaliacao(disciplina["id"], "P1", 100, periodo_id="p1")
     db.lancar_nota(avaliacao["id"], aluno["id"], 8)
     hoje = date.today()
     db.registrar_chamada(disciplina["id"], hoje, [{"aluno_id": aluno["id"], "presente": True}])

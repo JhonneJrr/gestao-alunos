@@ -23,7 +23,7 @@ TURMAS = ["1º A", "2º A", "3º A"]
 SALAS = ["Sala 101", "Sala 102", "Lab. de Informática", "Auditório"]
 # turma e sala de cada disciplina, na ordem de DISCIPLINAS
 TURMA_E_SALA = [("1º A", "Lab. de Informática"), ("1º A", "Lab. de Informática"), ("2º A", "Sala 101"), ("3º A", "Sala 102")]
-# notas das duas avaliacoes (P1, P2) por aluno, na ordem das disciplinas matriculadas
+# notas de P1 e P2 do primeiro período por aluno; no segundo variam meio ponto
 NOTAS = {0: (9.5, 8.5), 1: (7.0, 5.0), 2: (4.0, 3.5), 3: (8.0, 9.0), 4: (6.0, 6.5), 5: (5.0, 4.5)}
 GRADES = [
     [(2, "08:00", "09:40"), (4, "08:00", "09:40")],
@@ -124,6 +124,7 @@ def popular():
     hoje = date.today()
     inicio = hoje - timedelta(days=63)
     db.inserir_semestre("2026.2", inicio, hoje + timedelta(days=70))
+    regra = db.gravar_regra_avaliacao(db.buscar_regra_avaliacao())
 
     senha = os.getenv("SEED_SENHA", "escola123")
     senha_hash = auth.gerar_hash(senha)
@@ -149,15 +150,30 @@ def popular():
         for (nome, carga), professor_id, (turma, sala) in zip(DISCIPLINAS, professores, TURMA_E_SALA)
     ]
     for disciplina in disciplinas:
-        db.inserir_avaliacao(disciplina["id"], "P1", 50)
-        db.inserir_avaliacao(disciplina["id"], "P2", 50)
-
-    for disciplina, grade in zip(disciplinas[:3], GRADES):  # Redes fica sem notas/aulas (mostra o estado vazio)
-        p1, p2 = db.listar_avaliacoes(disciplina["id"])
+        db.sincronizar_avaliacoes(disciplina["id"])
+        avaliacoes = db.listar_avaliacoes(disciplina["id"])
         matriculados = [(i, a) for i, a in enumerate(alunos) if a["turma_id"] == disciplina["turma_id"]]
-        for i, aluno in matriculados:
-            db.lancar_nota(p1["id"], aluno["id"], NOTAS[i][0])
-            db.lancar_nota(p2["id"], aluno["id"], NOTAS[i][1])
+        for avaliacao in avaliacoes:
+            if avaliacao["tipo"] != "obrigatoria":
+                continue
+            item = 0 if avaliacao["item_id"] == "i1" else 1
+            for i, aluno in matriculados:
+                valor = NOTAS[i][item]
+                if avaliacao["periodo_id"] == "p2":
+                    valor += -0.5 if item == 0 else 0.5
+                db.lancar_nota(avaliacao["id"], aluno["id"], valor)
+            if avaliacao["periodo_id"] == "p2" and item == 1:
+                db.atualizar_avaliacao_extra(avaliacao["id"], prazo=hoje + timedelta(days=14))
+        if disciplina == disciplinas[0]:
+            recuperacao = next(a for a in avaliacoes if a["tipo"] == "recuperacao" and a["periodo_id"] == "p1")
+            db.lancar_nota(recuperacao["id"], alunos[2]["id"], 8)
+            db.inserir_conselho(alunos[2]["id"], disciplina["id"])
+        for avaliacao in avaliacoes:
+            if avaliacao["periodo_id"] == regra["periodos"][0]["id"]:
+                db.atualizar_avaliacao_extra(avaliacao["id"], publicada=True)
+
+    for disciplina, grade in zip(disciplinas[:3], GRADES):  # Redes fica sem aulas.
+        matriculados = [(i, a) for i, a in enumerate(alunos) if a["turma_id"] == disciplina["turma_id"]]
         itens = [
             {"dia_semana": dia_semana, "hora_inicio": hora_inicio, "hora_fim": hora_fim}
             for dia_semana, hora_inicio, hora_fim in grade

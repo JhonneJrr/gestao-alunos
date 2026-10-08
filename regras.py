@@ -3,12 +3,7 @@
 from datetime import date
 import re
 
-
-def media_ponderada(pares):
-    # pares = [(valor, peso), ...] so das notas ja lancadas
-    if not pares:
-        return None
-    return sum(valor * peso for valor, peso in pares) / sum(peso for _, peso in pares)
+import notas_calc
 
 
 def media_simples(valores):
@@ -24,13 +19,12 @@ def percentual(presentes, aulas):
     return presentes / aulas * 100
 
 
-def aprovado(media_geral, frequencia_geral):
-    if media_geral is None or frequencia_geral is None:
-        return None
-    return media_geral >= 6 and frequencia_geral >= 75
+def aprovado(media_geral, frequencia_geral, regra):
+    resultado = {"m": media_geral, "fin": None} if media_geral is not None else None
+    return notas_calc.situacao(regra, resultado, frequencia_geral)["ok"]
 
 
-def montar_boletim(linhas):
+def montar_boletim(linhas, regra, so_publicadas=False, frequencias=None, conselho=()):
     # linhas vem do JOIN matriculas x avaliacoes x notas, ordenado por disciplina
     materias = {}
     for linha in linhas:
@@ -40,32 +34,44 @@ def montar_boletim(linhas):
         })
         if linha["a_id"] is not None:
             materia["notas"].append({
-                "avaliacao": {"id": linha["a_id"], "disciplina_id": linha["d_id"], "nome": linha["a_nome"], "peso": linha["peso"]},
+                "avaliacao": {
+                    "id": linha["a_id"], "disciplina_id": linha["d_id"], "nome": linha["a_nome"], "peso": linha["peso"],
+                    "periodo_id": linha["periodo_id"], "tipo": linha["tipo"], "item_id": linha["item_id"],
+                    "publicada": linha["publicada"], "prazo": linha["prazo"],
+                },
                 "valor": linha["valor"],
             })
 
-    for materia in materias.values():
-        lancadas = [(n["valor"], n["avaliacao"]["peso"]) for n in materia["notas"] if n["valor"] is not None]
-        materia["media"] = media_ponderada(lancadas)
-        materia["parcial"] = 0 < len(lancadas) < len(materia["notas"])
+    for disciplina_id, materia in materias.items():
+        avaliacoes = [n["avaliacao"] for n in materia["notas"]]
+        notas = {n["avaliacao"]["id"]: n["valor"] for n in materia["notas"] if n["valor"] is not None}
+        resultado = notas_calc.media_ano(regra, avaliacoes, notas, so_publicadas)
+        materia["media"] = resultado["m"] if resultado is not None else None
+        materia["parcial"] = resultado["parcial"] if resultado is not None else False
+        materia["situacao"] = notas_calc.situacao(
+            regra, resultado, (frequencias or {}).get(disciplina_id), disciplina_id in conselho,
+            all(p["fechado"] for p in regra["periodos"]),
+        )["texto"]
+        if so_publicadas:
+            materia["notas"] = [n for n in materia["notas"] if n["avaliacao"]["publicada"]]
     return list(materias.values())
 
 
-def resumo(medias, percentuais):
+def resumo(medias, percentuais, regra):
     # percentuais agora traz pares (presentes, aulas) por disciplina, sem perder o denominador.
     media_geral = media_simples(medias)
     frequencia_geral = percentual(sum(p for p, _ in percentuais), sum(a for _, a in percentuais))
     return {
         "media_geral": media_geral,
         "frequencia_geral": frequencia_geral,
-        "aprovado": aprovado(media_geral, frequencia_geral),
+        "aprovado": aprovado(media_geral, frequencia_geral, regra),
     }
 
 
-def montar_dashboard(alunos, medias_por_aluno, percentuais_por_aluno):
+def montar_dashboard(alunos, medias_por_aluno, percentuais_por_aluno, regra):
     resumos = []
     for aluno in alunos:
-        r = resumo(medias_por_aluno.get(aluno["id"], []), percentuais_por_aluno.get(aluno["id"], []))
+        r = resumo(medias_por_aluno.get(aluno["id"], []), percentuais_por_aluno.get(aluno["id"], []), regra)
         resumos.append({"id": aluno["id"], "nome": aluno["nome"], **r})
 
     com_media = [r for r in resumos if r["media_geral"] is not None]

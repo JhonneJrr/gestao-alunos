@@ -328,7 +328,7 @@ def test_media_recebida_e_ignorada_e_notas_continuam_calculando(cliente, escola,
     r = cliente.post("/alunos", headers=escola, json={"nome": "Ana", "idade": 20, "matricula": "1", "media": 10, "turma_id": a["id"]})
     assert r.status_code == 201 and r.json()["media"] == 0
     aluno_id = r.json()["id"]
-    av = db.inserir_avaliacao(disciplina["id"], "P1", 100)
+    av = db.inserir_avaliacao(disciplina["id"], "P1", 100, periodo_id="p1")
     db.lancar_nota(av["id"], aluno_id, 6)
     assert db.buscar_aluno(aluno_id)["media"] == 6
     url = f"/alunos/{aluno_id}"

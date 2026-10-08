@@ -149,7 +149,15 @@ def boletim(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     if db.buscar_aluno(aluno_id) is None:
         raise _nao_encontrado("Aluno não encontrado")
     professor_id = usuario["id"] if usuario["perfil"] == "professor" else None
-    return regras.montar_boletim(db.linhas_boletim(aluno_id, professor_id=professor_id))
+    frequencias = {
+        l["d_id"]: regras.percentual(l["presentes"], l["aulas"])
+        for l in db.linhas_frequencia_aluno(aluno_id, professor_id=professor_id)
+    }
+    conselho = [c["disciplina_id"] for c in db.listar_conselho(aluno_id=aluno_id, professor_id=professor_id)]
+    return regras.montar_boletim(
+        db.linhas_boletim(aluno_id, professor_id=professor_id), db.buscar_regra_avaliacao(),
+        so_publicadas=usuario["perfil"] == "aluno", frequencias=frequencias, conselho=conselho,
+    )
 
 
 @router.get("/alunos/{aluno_id}/boletim.csv")
@@ -157,16 +165,16 @@ def boletim_csv(aluno_id: int, usuario=Depends(auth.pode_ver_aluno)):
     materias = boletim(aluno_id, usuario)
     arquivo = io.StringIO()
     escritor = csv.writer(arquivo, delimiter=";")
-    escritor.writerow(["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial"])
+    escritor.writerow(["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial", "Situação"])
     for materia in materias:
         nome = materia["disciplina"]["nome"]
         parcial = "Sim" if materia["parcial"] else "Não"
         if not materia["notas"]:
-            escritor.writerow([nome, "", "", "", materia["media"], parcial])
+            escritor.writerow([nome, "", "", "", materia["media"], parcial, materia["situacao"]])
         for nota in materia["notas"]:
             escritor.writerow([
                 nome, nota["avaliacao"]["nome"], nota["avaliacao"]["peso"],
-                nota["valor"], materia["media"], parcial,
+                nota["valor"], materia["media"], parcial, materia["situacao"],
             ])
     return Response(
         content=arquivo.getvalue().encode("utf-8-sig"), media_type="text/csv",
@@ -180,7 +188,11 @@ def avaliacoes_pendentes(usuario=Depends(auth.exige_equipe)):
     return [
         {
             "disciplina": {"id": l["d_id"], "nome": l["d_nome"], "carga_horaria": l["carga_horaria"]},
-            "avaliacao": {"id": l["a_id"], "disciplina_id": l["d_id"], "nome": l["a_nome"], "peso": l["peso"]},
+            "avaliacao": {
+                "id": l["a_id"], "disciplina_id": l["d_id"], "nome": l["a_nome"], "peso": l["peso"],
+                "periodo_id": l["periodo_id"], "tipo": l["tipo"], "item_id": l["item_id"],
+                "publicada": l["publicada"], "prazo": l["prazo"],
+            },
         }
         for l in db.avaliacoes_pendentes(professor_id)
     ]

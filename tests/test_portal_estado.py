@@ -42,9 +42,9 @@ def cenario(professor_a, professor_b, criar_aluno_logado):
         (colega["id"], da), (exclusivo_b["id"], db_id),
     ):
         db.matricular(aluno_id, disciplina_id)
-    av_a = db.inserir_avaliacao(da, "Prova A", 60)
-    pendente = db.inserir_avaliacao(da, "Pendente", 40)
-    av_b = db.inserir_avaliacao(db_id, "Prova B", 100)
+    av_a = db.inserir_avaliacao(da, "Prova A", 60, periodo_id="p1", publicada=True)
+    pendente = db.inserir_avaliacao(da, "Pendente", 40, periodo_id="p1")
+    av_b = db.inserir_avaliacao(db_id, "Prova B", 100, periodo_id="p1", publicada=True)
     db.lancar_nota(av_a["id"], compartilhado["id"], 8)
     db.lancar_nota(av_a["id"], colega["id"], 0)
     db.lancar_nota(av_b["id"], compartilhado["id"], 2)
@@ -129,7 +129,8 @@ def test_escola_recebe_todos_os_dados_e_metricas(cliente, escola, professor_a, p
         {"dia_semana": 5, "hora_inicio": "10:00", "hora_fim": "11:00", "sala_id": None},
     ]
     assert len(corpo["matriculas"]) == 4
-    assert {a["id"] for a in corpo["avaliacoes"]} == {c[k]["id"] for k in ("av_a", "av_b", "pendente")}
+    assert {a["id"] for a in corpo["avaliacoes"] if a["tipo"] == "extra"} == {c[k]["id"] for k in ("av_a", "av_b", "pendente")}
+    assert len(corpo["avaliacoes"]) == 17
     assert corpo["notas"] == [
         {"aluno_id": c["aluno"]["id"], "avaliacao_id": c["av_a"]["id"], "valor": 8},
         {"aluno_id": c["aluno"]["id"], "avaliacao_id": c["av_b"]["id"], "valor": 2},
@@ -206,7 +207,7 @@ def test_professor_nao_recebe_dados_do_outro_nem_do_aluno_compartilhado(cliente,
     assert metrica["aprovado"] is (professor == "a")
     assert metrica["disciplinas"] == [{
         "disciplina_id": disciplina_id, "media": 8 if professor == "a" else 2,
-        "parcial": professor == "a", "frequencia": 100 if professor == "a" else 0,
+        "parcial": True, "frequencia": 100 if professor == "a" else 0,
     }]
 
 

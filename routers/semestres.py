@@ -89,6 +89,7 @@ def resumo_semestre(semestre_id: int):
     if db.buscar_semestre(semestre_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Semestre não encontrado")
     disciplinas = {}
+    regra = db.buscar_regra_avaliacao()
     for linha in db.linhas_resumo_semestre(semestre_id):
         resumo = disciplinas.setdefault(linha["d_id"], {
             "disciplina": {"id": linha["d_id"], "nome": linha["d_nome"], "carga_horaria": linha["carga_horaria"]},
@@ -99,7 +100,7 @@ def resumo_semestre(semestre_id: int):
             resumo["total_alunos"] += 1
             resumo["medias"].append(linha["media"])
             resumo["percentuais"].append(percentual)
-            aprovado = regras.aprovado(linha["media"], percentual)
+            aprovado = regras.aprovado(linha["media"], percentual, regra)
             if aprovado is True:
                 resumo["aprovados"] += 1
             elif aprovado is False:

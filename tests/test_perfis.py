@@ -376,12 +376,12 @@ def test_alunos_lista_filtrada_sem_duplicar_com_busca_filtros_e_paginacao(client
         (professor_a["disciplina"]["id"], ((ana, 8), (caio, 9), (davi, 5))),
         (professor_b["disciplina"]["id"], ((bia, 9), (caio, 9))),
     ):
-        avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 100)
+        avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 100, periodo_id="p1")
         for aluno, valor in notas:
             db.lancar_nota(avaliacao["id"], aluno["id"], valor)
     disciplina_livre = db.inserir_disciplina("Notas do Livre", 40)
     db.matricular(livre["id"], disciplina_livre["id"])
-    avaliacao_livre = db.inserir_avaliacao(disciplina_livre["id"], "P1", 100)
+    avaliacao_livre = db.inserir_avaliacao(disciplina_livre["id"], "P1", 100, periodo_id="p1")
     db.lancar_nota(avaliacao_livre["id"], livre["id"], 10)
     for headers, ids in (
         (professor_a["headers"], [ana["id"], caio["id"], davi["id"]]),
@@ -555,9 +555,9 @@ def test_pendentes_filtra_avaliacoes_por_professor(cliente, escola, professor_a,
     disciplina_b = professor_b["disciplina"]["id"]
     for disciplina_id in (disciplina_a, disciplina_b):
         db.matricular(aluno["id"], disciplina_id)
-    completa = db.inserir_avaliacao(disciplina_a, "P1", 40)
-    pendente_a = db.inserir_avaliacao(disciplina_a, "P2", 60)
-    pendente_b = db.inserir_avaliacao(disciplina_b, "P1", 100)
+    completa = db.inserir_avaliacao(disciplina_a, "P1", 40, periodo_id="p1")
+    pendente_a = db.inserir_avaliacao(disciplina_a, "P2", 60, periodo_id="p1")
+    pendente_b = db.inserir_avaliacao(disciplina_b, "P1", 100, periodo_id="p1")
     db.lancar_nota(completa["id"], aluno["id"], 8)
     for headers, ids in (
         (professor_a["headers"], [pendente_a["id"]]),
@@ -596,7 +596,7 @@ def test_dashboard_calcula_so_disciplinas_e_matriculados_do_professor(cliente, e
         (outra_a, "P1", 100, ((ana, 9),)),
         (disciplina_b, "P1", 100, ((ana, 2), (caio, 2))),
     ):
-        avaliacao = db.inserir_avaliacao(disciplina_id, nome, peso)
+        avaliacao = db.inserir_avaliacao(disciplina_id, nome, peso, periodo_id="p1")
         for aluno, nota in notas:
             db.lancar_nota(avaliacao["id"], aluno["id"], nota)
     hoje = date.today()
@@ -784,7 +784,7 @@ def aluno_compartilhado(professor_a, professor_b, criar_aluno_logado):
         disciplina_id = professor["disciplina"]["id"]
         db.matricular(aluno["id"], disciplina_id)
         for nome, peso, valor in notas:
-            avaliacao = db.inserir_avaliacao(disciplina_id, nome, peso)
+            avaliacao = db.inserir_avaliacao(disciplina_id, nome, peso, periodo_id="p1", publicada=True)
             db.lancar_nota(avaliacao["id"], aluno["id"], valor)
             avaliacoes.append(avaliacao)
         for dia in (date.today(), date.today() + timedelta(days=1)):
@@ -817,13 +817,13 @@ def test_aluno_compartilhado_conteudo_limitado_ao_professor(cliente, escola, pro
             assert resposta.json() == esperada
         elif recurso == "boletim.csv":
             linhas = list(csv.reader(io.StringIO(resposta.content.decode("utf-8-sig")), delimiter=";"))
-            assert linhas[0] == ["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial"]
+            assert linhas[0] == ["Disciplina", "Avaliação", "Peso", "Nota", "Média", "Parcial", "Situação"]
             esperadas = []
             if disciplina_a in disciplinas:
-                esperadas += [["Disciplina A", "P1 A", "40", "10.0", "7.0", "Não"],
-                              ["Disciplina A", "P2 A", "60", "5.0", "7.0", "Não"]]
+                esperadas += [["Disciplina A", "P1 A", "40", "10.0", "7.0", "Sim", "Na média"],
+                              ["Disciplina A", "P2 A", "60", "5.0", "7.0", "Sim", "Na média"]]
             if disciplina_b in disciplinas:
-                esperadas += [["Disciplina B", "P1 B", "100", "1.0", "1.0", "Não"]]
+                esperadas += [["Disciplina B", "P1 B", "100", "1.0", "1.0", "Sim", "Abaixo da frequência"]]
             assert linhas[1:] == esperadas
         elif recurso == "disciplinas":
             assert resposta.json() == [
@@ -849,7 +849,7 @@ def test_aluno_compartilhado_conteudo_limitado_ao_professor(cliente, escola, pro
                         ]
                     else:
                         assert item["notas"] == [{"avaliacao": avaliacoes[2], "valor": 1}]
-                    assert item["parcial"] is False
+                    assert item["parcial"] is True
 
 
 @pytest.mark.parametrize("rota", ["/alunos", "/alunos/{aluno}", "/disciplinas/{disciplina}/alunos", "/disciplinas/{disciplina}/frequencia"])
@@ -897,7 +897,7 @@ def test_media_minima_e_paginacao_usam_media_do_professor_em_ordem_de_id(cliente
             db.lancar_nota(avaliacao["id"], aluno["id"], valor)
     disciplina_livre = db.inserir_disciplina("Notas do Livre", 40)
     db.matricular(livre["id"], disciplina_livre["id"])
-    avaliacao_livre = db.inserir_avaliacao(disciplina_livre["id"], "P1", 100)
+    avaliacao_livre = db.inserir_avaliacao(disciplina_livre["id"], "P1", 100, periodo_id="p1")
     db.lancar_nota(avaliacao_livre["id"], livre["id"], 9)
     # A: Ana 7, Bia 8, Caio 2, Livre 0; global: Ana 4, Bia 9, Caio 6, Livre 9.
     for headers, esperados in (
@@ -927,8 +927,8 @@ def test_media_escopada_faz_media_simples_das_disciplinas_e_ignora_notas_ausente
     aluno = aluno_compartilhado["aluno"]
     outra_a = db.inserir_disciplina("Disciplina A2", 40, professor_a["usuario"]["id"])
     db.matricular(aluno["id"], outra_a["id"])
-    avaliacao = db.inserir_avaliacao(outra_a["id"], "P1", 10)
-    db.inserir_avaliacao(outra_a["id"], "P2 sem nota", 90)
+    avaliacao = db.inserir_avaliacao(outra_a["id"], "P1", 10, periodo_id="p1")
+    db.inserir_avaliacao(outra_a["id"], "P2 sem nota", 90, periodo_id="p1")
     db.lancar_nota(avaliacao["id"], aluno["id"], 9)
     # Media simples (7+9)/2 = 8; global (7+9+1)/3 = 5,67.
     for headers, media in ((professor_a["headers"], 8), (escola, 5.67)):
