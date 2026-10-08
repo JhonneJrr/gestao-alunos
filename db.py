@@ -85,9 +85,9 @@ def conectar():
                 url = os.getenv("DATABASE_URL")
                 maxconn = int(os.getenv("DB_POOL_MAX", "10"))
                 if url:
-                    _pool = ThreadedConnectionPool(1, maxconn, url, cursor_factory=RealDictCursor)
+                    _pool = ThreadedConnectionPool(1, maxconn, url, cursor_factory=RealDictCursor, connect_timeout=15)
                 else:
-                    _pool = ThreadedConnectionPool(1, maxconn, cursor_factory=RealDictCursor, **CONFIG)
+                    _pool = ThreadedConnectionPool(1, maxconn, cursor_factory=RealDictCursor, connect_timeout=15, **CONFIG)
     while True:
         conexao = _pool.getconn()
         if conexao.closed:
