@@ -22,15 +22,24 @@ referência ao escrever criar_tabelas().
 """
 
 import os
+from contextlib import contextmanager
 from datetime import date, timedelta
 from threading import Lock
 import psycopg2
 from psycopg2 import sql
 from psycopg2.extras import Json, RealDictCursor
-from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
+from sqlalchemy import create_engine, delete, func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
 
 import regras
+from models import (
+    Aluno, Aula, Avaliacao, Aviso, Conselho, Disciplina, Evento,
+    Matricula, Nota, PedidoAula, Presenca, Sala, Semestre, Turma, Usuario,
+)
 
 load_dotenv()
 
@@ -42,14 +51,15 @@ CONFIG = {
 }
 
 
+_engine = None
 _pool = None
 _pool_lock = Lock()
 
 
 class _ConexaoDoPool:
-    def __init__(self, pool, conexao):
-        self._pool = pool
+    def __init__(self, conexao):
         self._conexao = conexao
+        self.cursor_factory = RealDictCursor
 
     def __getattr__(self, nome):
         return getattr(self._conexao, nome)
@@ -60,48 +70,99 @@ class _ConexaoDoPool:
 
     @autocommit.setter
     def autocommit(self, valor):
-        self._conexao.autocommit = valor
+        self._conexao.driver_connection.autocommit = valor
+
+    def cursor(self, *args, **kwargs):
+        kwargs.setdefault("cursor_factory", self.cursor_factory)
+        return self._conexao.cursor(*args, **kwargs)
 
     def __enter__(self):
-        self._conexao.__enter__()
+        self._conexao.driver_connection.__enter__()
         return self
 
     def __exit__(self, *args):
-        return self._conexao.__exit__(*args)
+        return self._conexao.driver_connection.__exit__(*args)
 
     def close(self):
         if self._conexao is not None:
-            # putconn faz rollback de transacao pendente antes de reutilizar.
-            self._pool.putconn(self._conexao)
-            self._conexao = None
+            try:
+                if not self._conexao.closed and self.autocommit:
+                    self.autocommit = False
+            finally:
+                # raw_connection.close devolve ao Engine e desfaz a transacao pendente.
+                self._conexao.close()
+                self._conexao = None
 
 
-def conectar():
-    global _pool
-    if _pool is None:
+class _PoolDoEngine:
+    # Mantem o ponto de acesso usado pelos contadores de consultas nos testes.
+    def __init__(self, engine):
+        self._engine = engine
+
+    def getconn(self):
+        return _ConexaoDoPool(self._engine.raw_connection())
+
+
+def _obter_engine():
+    global _engine, _pool
+    if _engine is None:
         with _pool_lock:
-            if _pool is None:
+            if _engine is None:
                 # Nuvem (Neon/Render) entrega uma URL pronta; local usa o CONFIG de cima
                 url = os.getenv("DATABASE_URL")
                 maxconn = int(os.getenv("DB_POOL_MAX", "10"))
                 if url:
-                    _pool = ThreadedConnectionPool(1, maxconn, url, cursor_factory=RealDictCursor)
+                    url = make_url(url).set(drivername="postgresql+psycopg2")
                 else:
-                    _pool = ThreadedConnectionPool(1, maxconn, cursor_factory=RealDictCursor, **CONFIG)
-    while True:
+                    url = URL.create(
+                        "postgresql+psycopg2", username=CONFIG["user"], password=CONFIG["password"],
+                        host=CONFIG["host"], database=CONFIG["dbname"],
+                    )
+                engine = create_engine(
+                    url, pool_size=maxconn, max_overflow=0, pool_pre_ping=True,
+                    connect_args={"connect_timeout": 15},
+                )
+                _pool = _PoolDoEngine(engine)
+                _engine = engine
+    return _engine
+
+
+def conectar():
+    _obter_engine()
+    try:
         conexao = _pool.getconn()
-        if conexao.closed:
-            _pool.putconn(conexao, close=True)
-            continue
+    except DBAPIError as erro:
+        raise erro.orig from None
+    try:
+        with conexao.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        conexao.rollback()
+        conexao.autocommit = False
+    except psycopg2.Error:
+        conexao.close()
+        raise
+    return conexao
+
+
+@contextmanager
+def sessao():
+    with Session(_obter_engine()) as s:
         try:
-            with conexao.cursor() as cursor:
-                cursor.execute("SELECT 1")
-            conexao.rollback()
-            conexao.autocommit = False
-        except psycopg2.Error:
-            _pool.putconn(conexao, close=True)
-            continue
-        return _ConexaoDoPool(_pool, conexao)
+            yield s
+            s.commit()
+        except IntegrityError as erro:
+            s.rollback()
+            raise erro.orig from None
+
+
+def _dict_modelo(modelo):
+    if modelo is None:
+        return None
+    return {coluna.name: getattr(modelo, coluna.name) for coluna in modelo.__table__.columns}
+
+
+def _dict_linha(linha):
+    return dict(linha) if linha is not None else None
 
 
 # --------------------------------------------------------------------------
@@ -456,29 +517,35 @@ def criar_tabelas():
 # --------------------------------------------------------------------------
 
 def inserir_semestre(nome, inicio, fim):
-    return executar_retornando(
-        "INSERT INTO semestres (nome, inicio, fim) VALUES (%s, %s, %s) RETURNING *",
-        (nome, inicio, fim),
-    )
+    with sessao() as s:
+        semestre = Semestre(nome=nome, inicio=inicio, fim=fim)
+        s.add(semestre)
+        s.flush()
+        s.refresh(semestre)
+        return _dict_modelo(semestre)
 
 
 def semestre_ativo():
-    return consultar("SELECT * FROM semestres WHERE encerrado_em IS NULL", um=True)
+    with sessao() as s:
+        return _dict_modelo(s.scalars(select(Semestre).where(Semestre.encerrado_em.is_(None))).first())
 
 
 def listar_semestres():
-    return consultar("SELECT * FROM semestres ORDER BY id DESC")
+    with sessao() as s:
+        return [_dict_modelo(item) for item in s.scalars(select(Semestre).order_by(Semestre.id.desc()))]
 
 
 def buscar_semestre(semestre_id):
-    return consultar("SELECT * FROM semestres WHERE id = %s", (semestre_id,), um=True)
+    with sessao() as s:
+        return _dict_modelo(s.get(Semestre, semestre_id))
 
 
 def encerrar_semestre(semestre_id):
-    return executar_retornando(
-        "UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s AND encerrado_em IS NULL RETURNING *",
-        (semestre_id,),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            update(Semestre).where(Semestre.id == semestre_id, Semestre.encerrado_em.is_(None))
+            .values(encerrado_em=func.current_timestamp()).returning(*Semestre.__table__.columns)
+        ).mappings().first())
 
 
 def linhas_resumo_semestre(semestre_id):
@@ -804,14 +871,8 @@ def historico_do_aluno(aluno_id):
 
 
 def excluir_aluno(aluno_id):
-    conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute("DELETE FROM alunos WHERE id = %s", (aluno_id,))
-    excluido = cursor.rowcount > 0
-    conexao.commit()
-    cursor.close()
-    conexao.close()
-    return excluido
+    with sessao() as s:
+        return s.execute(delete(Aluno).where(Aluno.id == aluno_id)).rowcount > 0
 
 
 # --------------------------------------------------------------------------
@@ -819,8 +880,8 @@ def excluir_aluno(aluno_id):
 # --------------------------------------------------------------------------
 
 def professor_da_disciplina(disciplina_id):
-    disciplina = consultar("SELECT professor_id FROM disciplinas WHERE id = %s", (disciplina_id,), um=True)
-    return disciplina["professor_id"] if disciplina is not None else None
+    with sessao() as s:
+        return s.scalar(select(Disciplina.professor_id).where(Disciplina.id == disciplina_id))
 
 
 def inserir_disciplina(nome, carga_horaria, professor_id=None, turma_id=None, sala_id=None):
@@ -882,16 +943,12 @@ def listar_disciplinas(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id
 
 
 def buscar_disciplina(disciplina_id):
-    conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute("""
-        SELECT d.*, u.nome AS professor_nome FROM disciplinas d
-        LEFT JOIN usuarios u ON u.id = d.professor_id WHERE d.id = %s
-    """, (disciplina_id,))
-    disciplina = cursor.fetchone()
-    cursor.close()
-    conexao.close()
-    return disciplina
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            select(*Disciplina.__table__.columns, Usuario.nome.label("professor_nome"))
+            .outerjoin(Usuario, Usuario.id == Disciplina.professor_id)
+            .where(Disciplina.id == disciplina_id)
+        ).mappings().first())
 
 
 def atualizar_disciplina(disciplina_id, **campos):
@@ -968,27 +1025,39 @@ def excluir_disciplina(disciplina_id):
 # --------------------------------------------------------------------------
 
 def listar_turmas():
-    return consultar("SELECT id, nome FROM turmas ORDER BY nome")
+    with sessao() as s:
+        return [_dict_modelo(item) for item in s.scalars(select(Turma).order_by(Turma.nome))]
 
 
 def inserir_turma(nome):
-    return executar_retornando("INSERT INTO turmas (nome) VALUES (%s) RETURNING id, nome", (nome,))
+    with sessao() as s:
+        turma = Turma(nome=nome)
+        s.add(turma)
+        s.flush()
+        return _dict_modelo(turma)
 
 
 def turma_existe(turma_id):
-    return consultar("SELECT 1 AS ok FROM turmas WHERE id = %s", (turma_id,), um=True) is not None
+    with sessao() as s:
+        return s.get(Turma, turma_id) is not None
 
 
 def listar_salas():
-    return consultar("SELECT id, nome FROM salas ORDER BY nome")
+    with sessao() as s:
+        return [_dict_modelo(item) for item in s.scalars(select(Sala).order_by(Sala.nome))]
 
 
 def inserir_sala(nome):
-    return executar_retornando("INSERT INTO salas (nome) VALUES (%s) RETURNING id, nome", (nome,))
+    with sessao() as s:
+        sala = Sala(nome=nome)
+        s.add(sala)
+        s.flush()
+        return _dict_modelo(sala)
 
 
 def sala_existe(sala_id):
-    return consultar("SELECT 1 AS ok FROM salas WHERE id = %s", (sala_id,), um=True) is not None
+    with sessao() as s:
+        return s.get(Sala, sala_id) is not None
 
 
 # --------------------------------------------------------------------------
@@ -1090,26 +1159,30 @@ def disciplinas_do_aluno(aluno_id, professor_id=None):
 # --------------------------------------------------------------------------
 
 def inserir_usuario(email, senha_hash, perfil, aluno_id, nome=None, senha_provisoria=False):
-    return executar_retornando(
-        """INSERT INTO usuarios (email, senha_hash, perfil, aluno_id, nome, senha_provisoria)
-           VALUES (%s, %s, %s, %s, %s, %s) RETURNING *""",
-        (email.lower(), senha_hash, perfil, aluno_id, nome, senha_provisoria),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            insert(Usuario).values(email=email.lower(), senha_hash=senha_hash, perfil=perfil,
+                                  aluno_id=aluno_id, nome=nome, senha_provisoria=senha_provisoria)
+            .returning(*Usuario.__table__.columns)
+        ).mappings().first())
 
 
 def buscar_usuario_por_email(email):
-    return consultar("SELECT * FROM usuarios WHERE email = %s", (email.lower(),), um=True)
+    with sessao() as s:
+        return _dict_modelo(s.scalars(select(Usuario).where(Usuario.email == email.lower())).first())
 
 
 def buscar_usuario(usuario_id):
-    return consultar("SELECT * FROM usuarios WHERE id = %s", (usuario_id,), um=True)
+    with sessao() as s:
+        return _dict_modelo(s.get(Usuario, usuario_id))
 
 
 def emails_dos_alunos(aluno_ids):
-    return consultar(
-        "SELECT aluno_id, email FROM usuarios WHERE perfil = 'aluno' AND aluno_id = ANY(%s)",
-        (list(aluno_ids),),
-    )
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            select(Usuario.aluno_id, Usuario.email)
+            .where(Usuario.perfil == "aluno", Usuario.aluno_id.in_(list(aluno_ids)))
+        ).mappings()]
 
 
 def listar_professores():
@@ -1172,25 +1245,25 @@ def salvar_ocupacoes(professor_id, itens):
 
 
 def redefinir_senha_professor(professor_id, senha_hash):
-    return executar_retornando(
-        """UPDATE usuarios SET senha_hash = %s, senha_provisoria = TRUE
-           WHERE id = %s AND perfil = 'professor' RETURNING id""",
-        (senha_hash, professor_id),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            update(Usuario).where(Usuario.id == professor_id, Usuario.perfil == "professor")
+            .values(senha_hash=senha_hash, senha_provisoria=True).returning(Usuario.id)
+        ).mappings().first())
 
 
 def redefinir_senha_aluno(aluno_id, senha_hash):
-    return executar_retornando(
-        "UPDATE usuarios SET senha_hash = %s, senha_provisoria = TRUE WHERE aluno_id = %s RETURNING id",
-        (senha_hash, aluno_id),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            update(Usuario).where(Usuario.aluno_id == aluno_id)
+            .values(senha_hash=senha_hash, senha_provisoria=True).returning(Usuario.id)
+        ).mappings().first())
 
 
 def trocar_senha(usuario_id, senha_hash):
-    executar(
-        "UPDATE usuarios SET senha_hash = %s, senha_provisoria = FALSE WHERE id = %s",
-        (senha_hash, usuario_id),
-    )
+    with sessao() as s:
+        s.execute(update(Usuario).where(Usuario.id == usuario_id)
+                  .values(senha_hash=senha_hash, senha_provisoria=False))
 
 
 # --------------------------------------------------------------------------
@@ -1368,11 +1441,14 @@ def publicar_avaliacoes(disciplina_id, periodo_id=None):
 
 
 def inserir_conselho(aluno_id, disciplina_id):
-    executar("INSERT INTO conselho (aluno_id, disciplina_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aluno_id, disciplina_id))
+    with sessao() as s:
+        s.execute(pg_insert(Conselho).values(aluno_id=aluno_id, disciplina_id=disciplina_id)
+                  .on_conflict_do_nothing())
 
 
 def excluir_conselho(aluno_id, disciplina_id):
-    executar("DELETE FROM conselho WHERE aluno_id = %s AND disciplina_id = %s", (aluno_id, disciplina_id))
+    with sessao() as s:
+        s.execute(delete(Conselho).where(Conselho.aluno_id == aluno_id, Conselho.disciplina_id == disciplina_id))
 
 
 def listar_conselho(aluno_id=None, professor_id=None):
@@ -1385,11 +1461,12 @@ def listar_conselho(aluno_id=None, professor_id=None):
 
 
 def inserir_avaliacao(disciplina_id, nome, peso, periodo_id=None, publicada=False):
-    return executar_retornando(
-        """INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, publicada)
-        VALUES (%s, %s, %s, %s, %s) RETURNING id, disciplina_id, nome, peso""",
-        (disciplina_id, nome, peso, periodo_id, publicada),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            insert(Avaliacao).values(disciplina_id=disciplina_id, nome=nome, peso=peso,
+                                    periodo_id=periodo_id, publicada=publicada)
+            .returning(Avaliacao.id, Avaliacao.disciplina_id, Avaliacao.nome, Avaliacao.peso)
+        ).mappings().first())
 
 
 def inserir_avaliacao_se_couber(disciplina_id, nome, peso):
@@ -1448,18 +1525,23 @@ def atualizar_avaliacao_se_couber(avaliacao_id, disciplina_id, **campos):
 
 
 def listar_avaliacoes(disciplina_id):
-    return consultar("SELECT * FROM avaliacoes WHERE disciplina_id = %s ORDER BY periodo_id, tipo, id", (disciplina_id,))
+    with sessao() as s:
+        return [_dict_modelo(item) for item in s.scalars(
+            select(Avaliacao).where(Avaliacao.disciplina_id == disciplina_id)
+            .order_by(Avaliacao.periodo_id, Avaliacao.tipo, Avaliacao.id)
+        )]
 
 
 def buscar_avaliacao(avaliacao_id):
-    return consultar("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,), um=True)
+    with sessao() as s:
+        return _dict_modelo(s.get(Avaliacao, avaliacao_id))
 
 
 def aluno_matriculado(aluno_id, disciplina_id):
-    linha = consultar(
-        "SELECT 1 AS ok FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s", (aluno_id, disciplina_id), um=True
-    )
-    return linha is not None
+    with sessao() as s:
+        return s.scalar(select(Matricula.id).where(
+            Matricula.aluno_id == aluno_id, Matricula.disciplina_id == disciplina_id
+        )) is not None
 
 
 def _recalcular_media(cursor, aluno_id):
@@ -1507,14 +1589,16 @@ def apagar_nota(avaliacao_id, aluno_id):
 
 
 def avaliacao_tem_notas(avaliacao_id):
-    return consultar("SELECT 1 AS ok FROM notas WHERE avaliacao_id = %s LIMIT 1", (avaliacao_id,), um=True) is not None
+    with sessao() as s:
+        return s.scalar(select(Nota.avaliacao_id).where(Nota.avaliacao_id == avaliacao_id).limit(1)) is not None
 
 
 def excluir_avaliacao(avaliacao_id):
-    return executar(
-        "DELETE FROM avaliacoes WHERE id=%s AND tipo = 'extra' AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id=%s)",
-        (avaliacao_id, avaliacao_id),
-    )
+    with sessao() as s:
+        tem_notas = select(Nota.avaliacao_id).where(Nota.avaliacao_id == avaliacao_id).exists()
+        return s.execute(delete(Avaliacao).where(
+            Avaliacao.id == avaliacao_id, Avaliacao.tipo == "extra", ~tem_notas
+        )).rowcount
 
 
 def linhas_boletim(aluno_id=None, professor_id=None, cursor=None):
@@ -1600,25 +1684,27 @@ def agenda_do_mes(inicio, professor_id=None):
 
 
 def inserir_aula(disciplina_id, data, hora_inicio=None, hora_fim=None):
-    return executar_retornando(
-        """
-        INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
-        VALUES (%s, %s, %s, %s, 'extra')
-        RETURNING id, disciplina_id, data, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem, remarcada_de
-        """,
-        (disciplina_id, data, hora_inicio, hora_fim),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            insert(Aula).values(disciplina_id=disciplina_id, data=data, hora_inicio=hora_inicio,
+                                hora_fim=hora_fim, origem="extra")
+            .returning(Aula.id, Aula.disciplina_id, Aula.data,
+                       func.to_char(Aula.hora_inicio, "HH24:MI").label("hora_inicio"),
+                       func.to_char(Aula.hora_fim, "HH24:MI").label("hora_fim"),
+                       Aula.status, Aula.origem, Aula.remarcada_de)
+        ).mappings().first())
 
 
 def buscar_aula(aula_id):
-    return consultar("SELECT * FROM aulas WHERE id = %s", (aula_id,), um=True)
+    with sessao() as s:
+        return _dict_modelo(s.get(Aula, aula_id))
 
 
 def buscar_aula_do_dia(disciplina_id, data):
-    return consultar(
-        "SELECT * FROM aulas WHERE disciplina_id = %s AND data = %s", (disciplina_id, data), um=True,
-    )
+    with sessao() as s:
+        return _dict_modelo(s.scalars(select(Aula).where(
+            Aula.disciplina_id == disciplina_id, Aula.data == data
+        )).first())
 
 
 def atualizar_aula(aula_id, **campos):
@@ -1662,7 +1748,10 @@ def registrar_chamada(disciplina_id, data, presencas):
 
 
 def listar_aulas(disciplina_id):
-    return consultar("SELECT * FROM aulas WHERE disciplina_id = %s ORDER BY data", (disciplina_id,))
+    with sessao() as s:
+        return [_dict_modelo(item) for item in s.scalars(
+            select(Aula).where(Aula.disciplina_id == disciplina_id).order_by(Aula.data)
+        )]
 
 
 def aulas_das_disciplinas(disciplina_ids):
@@ -1692,13 +1781,11 @@ def presencas_do_dia(disciplina_id, data):
 
 
 def presencas_das_aulas(aula_ids):
-    return consultar(
-        """
-        SELECT aula_id, aluno_id, presente FROM presencas
-        WHERE aula_id = ANY(%s) ORDER BY aula_id, aluno_id
-        """,
-        (list(aula_ids),),
-    )
+    with sessao() as s:
+        return [_dict_modelo(item) for item in s.scalars(
+            select(Presenca).where(Presenca.aula_id.in_(list(aula_ids)))
+            .order_by(Presenca.aula_id, Presenca.aluno_id)
+        )]
 
 
 def frequencia_da_turma(disciplina_id, professor_id=None):
@@ -1744,18 +1831,19 @@ def linhas_frequencia_aluno(aluno_id, professor_id=None):
 # --------------------------------------------------------------------------
 
 def inserir_aviso(titulo, mensagem, data, disciplina_id=None, autor_id=None):
-    if disciplina_id is not None or autor_id is not None:
-        return executar_retornando(
-            """INSERT INTO avisos (titulo, mensagem, data, disciplina_id, autor_id)
-               VALUES (%s, %s, %s, %s, %s)
-               RETURNING *, (SELECT nome FROM disciplinas WHERE id = avisos.disciplina_id) AS disciplina_nome,
-                            (SELECT nome FROM usuarios WHERE id = avisos.autor_id) AS autor_nome""",
-            (titulo, mensagem, data, disciplina_id, autor_id),
-        )
-    return executar_retornando(
-        "INSERT INTO avisos (titulo, mensagem, data) VALUES (%s, %s, %s) RETURNING *",
-        (titulo, mensagem, data),
-    )
+    with sessao() as s:
+        colunas = list(Aviso.__table__.columns)
+        if disciplina_id is not None or autor_id is not None:
+            colunas += [
+                select(Disciplina.nome).where(Disciplina.id == Aviso.disciplina_id)
+                .correlate(Aviso).scalar_subquery().label("disciplina_nome"),
+                select(Usuario.nome).where(Usuario.id == Aviso.autor_id)
+                .correlate(Aviso).scalar_subquery().label("autor_nome"),
+            ]
+        return _dict_linha(s.execute(
+            insert(Aviso).values(titulo=titulo, mensagem=mensagem, data=data,
+                                 disciplina_id=disciplina_id, autor_id=autor_id).returning(*colunas)
+        ).mappings().first())
 
 
 def listar_avisos(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id=None):
@@ -1779,21 +1867,25 @@ def listar_avisos(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id=None
 
 
 def buscar_aviso(aviso_id):
-    return consultar("SELECT * FROM avisos WHERE id = %s", (aviso_id,), um=True)
+    with sessao() as s:
+        return _dict_modelo(s.get(Aviso, aviso_id))
 
 
 def atualizar_aviso(aviso_id, **campos):
-    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-    return executar_retornando(
-        f"""UPDATE avisos SET {colunas} WHERE id = %s
-            RETURNING *, (SELECT nome FROM disciplinas WHERE id = avisos.disciplina_id) AS disciplina_nome,
-                         (SELECT nome FROM usuarios WHERE id = avisos.autor_id) AS autor_nome""",
-        tuple(campos.values()) + (aviso_id,),
-    )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            update(Aviso).where(Aviso.id == aviso_id).values(**campos)
+            .returning(*Aviso.__table__.columns,
+                       select(Disciplina.nome).where(Disciplina.id == Aviso.disciplina_id)
+                       .correlate(Aviso).scalar_subquery().label("disciplina_nome"),
+                       select(Usuario.nome).where(Usuario.id == Aviso.autor_id)
+                       .correlate(Aviso).scalar_subquery().label("autor_nome"))
+        ).mappings().first())
 
 
 def excluir_aviso(aviso_id):
-    return executar("DELETE FROM avisos WHERE id = %s", (aviso_id,)) > 0
+    with sessao() as s:
+        return s.execute(delete(Aviso).where(Aviso.id == aviso_id)).rowcount > 0
 
 
 # --------------------------------------------------------------------------
@@ -1843,12 +1935,14 @@ def buscar_evento(evento_id):
 
 
 def turmas_existem(turma_ids):
-    achadas = consultar("SELECT id FROM turmas WHERE id = ANY(%s)", (list(turma_ids),))
-    return len(achadas) == len(set(turma_ids))
+    with sessao() as s:
+        achadas = list(s.scalars(select(Turma.id).where(Turma.id.in_(list(turma_ids)))))
+        return len(achadas) == len(set(turma_ids))
 
 
 def disciplina_existe(disciplina_id):
-    return consultar("SELECT 1 AS ok FROM disciplinas WHERE id = %s", (disciplina_id,), um=True) is not None
+    with sessao() as s:
+        return s.get(Disciplina, disciplina_id) is not None
 
 
 def salvar_evento(evento, evento_id=None):
@@ -1889,7 +1983,8 @@ def salvar_evento(evento, evento_id=None):
 
 
 def excluir_evento(evento_id):
-    return executar("DELETE FROM eventos WHERE id = %s", (evento_id,)) > 0
+    with sessao() as s:
+        return s.execute(delete(Evento).where(Evento.id == evento_id)).rowcount > 0
 
 
 # --------------------------------------------------------------------------
@@ -1941,17 +2036,33 @@ def listar_pedidos(usuario):
 
 
 def buscar_pedido(pedido_id):
-    linha = consultar(f"{_SELECT_PEDIDO} WHERE p.id = %s", (pedido_id,), um=True)
-    return _montar_pedido(linha) if linha is not None else None
+    with sessao() as s:
+        linha = s.execute(
+            select(PedidoAula.id, PedidoAula.professor_id,
+                   func.coalesce(Usuario.nome, Usuario.email).label("professor_nome"),
+                   PedidoAula.disciplina_id, Disciplina.nome.label("disciplina_nome"), PedidoAula.data,
+                   func.to_char(PedidoAula.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(PedidoAula.hora_fim, "HH24:MI").label("hora_fim"),
+                   PedidoAula.sala_id, PedidoAula.motivo, PedidoAula.status, PedidoAula.resposta,
+                   PedidoAula.sug_data,
+                   func.to_char(PedidoAula.sug_hora_inicio, "HH24:MI").label("sug_hora_inicio"),
+                   func.to_char(PedidoAula.sug_hora_fim, "HH24:MI").label("sug_hora_fim"),
+                   PedidoAula.sug_sala_id, PedidoAula.aula_id)
+            .select_from(PedidoAula)
+            .join(Usuario, Usuario.id == PedidoAula.professor_id)
+            .join(Disciplina, Disciplina.id == PedidoAula.disciplina_id)
+            .where(PedidoAula.id == pedido_id)
+        ).mappings().first()
+        return _montar_pedido(linha) if linha is not None else None
 
 
 def inserir_pedido(professor_id, disciplina_id, data, hora_inicio, hora_fim, sala_id, motivo):
-    novo = executar_retornando(
-        """INSERT INTO pedidos_aula (professor_id, disciplina_id, data, hora_inicio, hora_fim, sala_id, motivo)
-           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-        (professor_id, disciplina_id, data, hora_inicio, hora_fim, sala_id, motivo),
-    )
-    return buscar_pedido(novo["id"])
+    with sessao() as s:
+        pedido_id = s.scalar(insert(PedidoAula).values(
+            professor_id=professor_id, disciplina_id=disciplina_id, data=data,
+            hora_inicio=hora_inicio, hora_fim=hora_fim, sala_id=sala_id, motivo=motivo,
+        ).returning(PedidoAula.id))
+    return buscar_pedido(pedido_id)
 
 
 def responder_pedido(pedido_id, status_atual, status_novo, **campos):

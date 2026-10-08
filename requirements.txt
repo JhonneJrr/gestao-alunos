@@ -1,6 +1,7 @@
 fastapi
 uvicorn[standard]
 psycopg2-binary
+SQLAlchemy>=2.0,<2.1
 python-dotenv
 bcrypt
 PyJWT

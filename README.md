@@ -1,8 +1,13 @@
 # Gestão de Alunos — API
 
-API FastAPI com PostgreSQL e SQL puro para alunos, disciplinas, matrículas,
+API FastAPI com PostgreSQL e SQLAlchemy 2 (ORM) sobre psycopg2 para alunos, disciplinas, matrículas,
 avaliações, notas, frequência, avisos e dashboard. A autenticação usa JWT
 Bearer e os perfis `escola`, `professor` e `aluno`.
+
+O back concentra o acesso ao banco em `db.py`, com modelos declarativos em
+`models.py`. Os CRUDs simples usam sessões do ORM; SQL à mão fica nas consultas
+complexas e nas transações que dependem delas. `criar_tabelas()` mantém o DDL
+de criação e atualização do esquema.
 
 ## Como rodar localmente
 
