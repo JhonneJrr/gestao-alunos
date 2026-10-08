@@ -671,9 +671,13 @@ def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None, 
 
 def _alunos_com_media(professor_id):
     medias = {aluno_id: regras.media_simples(valores) for aluno_id, valores in medias_por_aluno(professor_id).items()}
-    return """(
-        SELECT al.id, al.nome, al.idade, al.matricula, al.turma_id, t.nome AS turma_nome,
-               COALESCE(m.media, 0)::numeric(4,2) AS media
+    colunas = "al.id, al.nome, al.idade, al.matricula, "
+    if professor_id is None:
+        colunas += "COALESCE(m.media, 0)::numeric(4,2) AS media, al.turma_id, t.nome AS turma_nome"
+    else:
+        colunas += "al.turma_id, t.nome AS turma_nome, COALESCE(m.media, 0)::numeric(4,2) AS media"
+    return f"""(
+        SELECT {colunas}
         FROM alunos al
         LEFT JOIN turmas t ON t.id = al.turma_id
         LEFT JOIN unnest(%s::integer[], %s::numeric[]) AS m(id, media) ON m.id = al.id
@@ -1199,16 +1203,26 @@ def trocar_senha(usuario_id, senha_hash):
 
 def buscar_regra_avaliacao(cursor=None):
     if cursor is None:
-        linha = consultar("SELECT dados FROM regra_avaliacao WHERE id = 1", um=True)
-    else:
-        cursor.execute("SELECT dados FROM regra_avaliacao WHERE id = 1")
-        linha = cursor.fetchone()
+        conexao = conectar()
+        try:
+            with conexao.cursor() as cursor:
+                return buscar_regra_avaliacao(cursor)
+        finally:
+            conexao.close()
+    cursor.execute("SELECT dados FROM regra_avaliacao WHERE id = 1")
+    linha = cursor.fetchone()
     if linha is not None:
         return linha["dados"]
-    semestre = semestre_ativo()
+    cursor.execute("SELECT to_regclass('semestres') AS tabela")
+    semestre = None
+    if cursor.fetchone()["tabela"] is not None:
+        cursor.execute("""
+            SELECT inicio, fim FROM semestres
+            ORDER BY (encerrado_em IS NULL) DESC, id DESC LIMIT 1
+        """)
+        semestre = cursor.fetchone()
     if semestre is None:
-        semestres = listar_semestres()
-        semestre = semestres[0] if semestres else {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
+        semestre = {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
     meio = semestre["inicio"] + (semestre["fim"] - semestre["inicio"]) // 2
     return {
         "tipo": "Semestre",

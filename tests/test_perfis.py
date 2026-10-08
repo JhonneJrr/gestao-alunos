@@ -500,7 +500,13 @@ def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, pr
     assert negada.json()["detail"] == "Sem permissão para esta disciplina"
     resposta_aluno = cliente.request(metodo, outra, headers=headers_aluno, **argumentos)
     if metodo == "GET" and rota.endswith("/avaliacoes"):
-        assert resposta_aluno.status_code == 200 and resposta_aluno.json() == []
+        assert resposta_aluno.status_code == 200
+        publicadas = resposta_aluno.json()
+        assert {(a["periodo_id"], a["tipo"]) for a in publicadas} == {
+            ("p1", "recuperacao"), ("p2", "recuperacao"), ("final", "final"),
+        }
+        assert all(a["publicada"] and a["disciplina_id"] == recursos[1]["disciplina_id"] for a in publicadas)
+        assert recursos[1]["avaliacao_id"] not in {a["id"] for a in publicadas}
     else:
         assert resposta_aluno.status_code == 403
     assert {tabela: db.consultar(f"SELECT * FROM {tabela} ORDER BY 1, 2") for tabela in antes} == antes

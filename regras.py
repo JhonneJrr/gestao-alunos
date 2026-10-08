@@ -44,6 +44,12 @@ def montar_boletim(linhas, regra, so_publicadas=False, frequencias=None, conselh
 
     for disciplina_id, materia in materias.items():
         avaliacoes = [n["avaliacao"] for n in materia["notas"]]
+        # Legadas sem periodo entram no primeiro periodo apenas para o calculo.
+        avaliacoes = [
+            {**a, "periodo_id": regra["periodos"][0]["id"]}
+            if a["tipo"] == "extra" and a["periodo_id"] is None else a
+            for a in avaliacoes
+        ]
         notas = {n["avaliacao"]["id"]: n["valor"] for n in materia["notas"] if n["valor"] is not None}
         resultado = notas_calc.media_ano(regra, avaliacoes, notas, so_publicadas)
         materia["media"] = resultado["m"] if resultado is not None else None

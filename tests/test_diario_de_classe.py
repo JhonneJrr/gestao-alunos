@@ -351,7 +351,7 @@ def test_portal_disciplinas_e_derivados_so_do_semestre_mostrado(cliente, cenario
     novo = db.inserir_semestre("Novo", date.today(), date.today() + timedelta(days=120))
     nova = db.inserir_disciplina("Nova", 40, c["prof_a_id"])
     db.matricular(aluno_id, nova["id"])
-    nova_av = db.inserir_avaliacao(nova["id"], "P1", 100)
+    nova_av = db.inserir_avaliacao(nova["id"], "P1", 100, publicada=True)
     db.lancar_nota(nova_av["id"], aluno_id, 9)
     nova_aula = db.inserir_aula(nova["id"], TERCA)
     db.registrar_chamada(nova["id"], TERCA, [{"aluno_id": aluno_id, "presente": True}])
@@ -364,7 +364,11 @@ def test_portal_disciplinas_e_derivados_so_do_semestre_mostrado(cliente, cenario
         assert corpo["semestre"]["id"] == novo["id"]
         assert {d["id"] for d in corpo["disciplinas"]} == {nova["id"]}
         assert corpo["matriculas"] == [{"aluno_id": aluno_id, "disciplina_id": nova["id"]}]
-        assert {a["id"] for a in corpo["avaliacoes"]} == {nova_av["id"]}
+        assert {a["disciplina_id"] for a in corpo["avaliacoes"]} == {nova["id"]}
+        assert nova_av["id"] in {a["id"] for a in corpo["avaliacoes"]}
+        assert len(corpo["avaliacoes"]) == (4 if perfil == "aluno_headers" else 8)
+        if perfil == "aluno_headers":
+            assert all(a["publicada"] for a in corpo["avaliacoes"])
         assert corpo["notas"] == [{"aluno_id": aluno_id, "avaliacao_id": nova_av["id"], "valor": 9}]
         assert {a["id"] for a in corpo["aulas"]} == {nova_aula["id"]}
         metrica = next(m for m in corpo["metricas"] if m["aluno_id"] == aluno_id)
