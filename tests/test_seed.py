@@ -185,7 +185,7 @@ def test_seed_chamadas_e_resultados_de_negocio(dados_seed):
         assert resumo["media_geral"] == media
         if i == 4:
             assert resumo["frequencia_geral"] is None and resumo["aprovado"] is True
-            assert aluno["media"] == 6.3
+            assert float(aluno["media"]) == 6.3
         else:
             assert resumo["frequencia_geral"] == pytest.approx(presentes / 18 * 100)
             assert resumo["aprovado"] is (aluno["nome"] not in {"Carla Dias", "Fabio Neri"})
