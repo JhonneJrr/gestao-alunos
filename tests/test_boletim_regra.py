@@ -65,13 +65,16 @@ def test_aluno_nao_ve_rascunho_nas_notas_nem_na_media_do_boletim_e_estado(client
     assert equipe["media"] == 7 and proprio["media"] == 4
     assert equipe["situacao"] == "Na média" and proprio["situacao"] == "Prova final"
     assert {n["avaliacao"]["id"] for n in equipe["notas"]} == {a["id"] for a in avaliacoes.values()}
-    assert [n["avaliacao"]["id"] for n in proprio["notas"]] == [publicada["id"]]
+    automaticas = [a for a in avaliacoes.values() if a["tipo"] in ("recuperacao", "final")]
+    assert {n["avaliacao"]["id"] for n in proprio["notas"]} == {publicada["id"]} | {a["id"] for a in automaticas}
     assert proprio["notas"][0]["valor"] == 4 and proprio["parcial"] is True
     todos = estado(cliente, escola)
     portal = estado(cliente, headers)
     assert portal["regra"] == todos["regra"]
     assert {a["id"] for a in todos["avaliacoes"]} == {a["id"] for a in avaliacoes.values()}
-    assert portal["avaliacoes"] == [{**publicada, "publicada": True}]
+    assert portal["avaliacoes"] == [
+        a for a in todos["avaliacoes"] if a["id"] == publicada["id"] or a["tipo"] in ("recuperacao", "final")
+    ]
     assert next(a for a in todos["avaliacoes"] if a["id"] == rascunho["id"])["prazo"] == (
         date.today() + timedelta(days=7)
     ).isoformat()
@@ -83,7 +86,7 @@ def test_aluno_nao_ve_rascunho_nas_notas_nem_na_media_do_boletim_e_estado(client
     csv_aluno = cliente.get(f"/alunos/{aluno['id']}/boletim.csv", headers=headers)
     assert csv_aluno.status_code == 200
     linhas = list(csv.DictReader(io.StringIO(csv_aluno.content.decode("utf-8-sig")), delimiter=";"))
-    assert len(linhas) == 1 and float(linhas[0]["Média"]) == proprio["media"]
+    assert len(linhas) == 4 and {float(linha["Média"]) for linha in linhas} == {proprio["media"]}
     assert linhas[0]["Avaliação"] == publicada["nome"]
 
 

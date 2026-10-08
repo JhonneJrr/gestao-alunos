@@ -37,7 +37,7 @@ Linhas materializadas e mantidas em sincronia com a regra, por disciplina (funç
 - uma `final` se `final.ativo`: nome "Prova final", `periodo_id = 'final'`, `peso` 0;
 - itens/períodos removidos da regra somem da disciplina só se não têm nota (já garantido pelo PUT da regra).
 - Nome e peso das obrigatórias acompanham a regra. `extra` são criadas pelo professor.
-- Padrão de `publicada` para as materializadas: `false`.
+- Padrão de `publicada` para as materializadas: `recuperacao` e `final` nascem publicadas (`true`); `obrigatoria` e `participacao` nascem com `false` (assim como `extra`).
 
 Endpoints (os atuais continuam; mudanças):
 - `GET /disciplinas/{id}/avaliacoes`: sincroniza e devolve todas, ordenadas por período, depois tipo. Campos de cada item: `id, disciplina_id, nome, peso, periodo_id, tipo, item_id, publicada, prazo`. Aluno matriculado só vê as `publicada = true`.

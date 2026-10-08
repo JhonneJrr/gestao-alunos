@@ -1251,11 +1251,15 @@ def _sincronizar_avaliacoes(cursor, disciplina_id, regra):
             cursor.execute("UPDATE avaliacoes SET nome = %s, peso = %s WHERE id = %s", (nome, peso, avaliacao["id"]))
         elif avaliacao["tipo"] != "extra" or (avaliacao["periodo_id"] is not None and avaliacao["periodo_id"] not in periodos):
             cursor.execute("DELETE FROM avaliacoes WHERE id = %s AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id = %s)", (avaliacao["id"], avaliacao["id"]))
+    cursor.execute("""
+        UPDATE avaliacoes SET publicada = true
+        WHERE disciplina_id = %s AND tipo IN ('recuperacao', 'final') AND NOT publicada
+    """, (disciplina_id,))
     for (periodo_id, tipo, item_id), (nome, peso) in desejadas.items():
         cursor.execute("""
-            INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, tipo, item_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
-        """, (disciplina_id, nome, peso, periodo_id, tipo, item_id))
+            INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, tipo, item_id, publicada)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (disciplina_id, nome, peso, periodo_id, tipo, item_id, tipo in ("recuperacao", "final")))
 
 
 def sincronizar_avaliacoes(disciplina_id):

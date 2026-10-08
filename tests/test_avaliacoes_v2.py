@@ -11,8 +11,10 @@ def test_sincronizacao_idempotente_e_criacao_disciplina(cliente, escola, profess
     assert sum(a["tipo"] == "obrigatoria" for a in primeira) == 4
     assert sum(a["tipo"] == "recuperacao" for a in primeira) == 2
     assert sum(a["tipo"] == "final" for a in primeira) == 1
-    assert all(not a["publicada"] and a["prazo"] is None for a in primeira)
+    assert all(a["publicada"] == (a["tipo"] in ("recuperacao", "final")) and a["prazo"] is None for a in primeira)
     assert [(a["periodo_id"], a["tipo"]) for a in primeira] == sorted((a["periodo_id"], a["tipo"]) for a in primeira)
+    db.executar("UPDATE avaliacoes SET publicada = false WHERE disciplina_id = %s AND tipo IN ('recuperacao', 'final')", (disciplina,))
+    assert {a["publicada"] for a in db.listar_avaliacoes(disciplina) if a["tipo"] in ("recuperacao", "final")} == {False}
     assert cliente.get(rota, headers=escola).json() == primeira
     regra = cliente.get("/regra-avaliacao", headers=escola).json()
     alvo = next(a for a in primeira if a["tipo"] == "obrigatoria" and a["item_id"] == "i1")
@@ -25,7 +27,7 @@ def test_sincronizacao_idempotente_e_criacao_disciplina(cliente, escola, profess
     assert {a["id"] for a in primeira} <= {a["id"] for a in segunda}
     alterada = next(a for a in segunda if a["id"] == alvo["id"])
     assert (alterada["nome"], alterada["peso"], alterada["publicada"], alterada["prazo"]) == ("Projeto", 1.25, True, "2026-01-01")
-    assert all(a["peso"] == 0.5 for a in segunda if a["tipo"] == "participacao")
+    assert all(a["peso"] == 0.5 and not a["publicada"] for a in segunda if a["tipo"] == "participacao")
     assert cliente.put("/regra-avaliacao", json=regra, headers=escola).status_code == 200
     assert cliente.get(rota, headers=escola).json() == segunda
     nova = cliente.post("/disciplinas", json={"nome": "Nova", "carga_horaria": 40, "professor_id": professor_a["usuario"]["id"]}, headers=escola)
@@ -131,7 +133,9 @@ def test_publicar_contagem_e_aluno_so_ve_publicadas(cliente, escola, professor_a
     db.matricular(aluno["id"], disciplina)
     rota = f"/disciplinas/{disciplina}/avaliacoes"
     todas = cliente.get(rota, headers=escola).json()
-    assert cliente.get(rota, headers=headers).json() == []
+    automaticas = [a for a in todas if a["tipo"] in ("recuperacao", "final")]
+    assert len(automaticas) == 3
+    assert cliente.get(rota, headers=headers).json() == automaticas
     assert cliente.get(rota, headers=headers_livre).status_code == 403
     assert cliente.post(rota + "/publicar", headers=escola).json() == {"publicadas": 0}
     com_nota = [next(a for a in todas if a["tipo"] == "obrigatoria" and a["periodo_id"] == p) for p in ("p1", "p2")]
@@ -139,7 +143,32 @@ def test_publicar_contagem_e_aluno_so_ve_publicadas(cliente, escola, professor_a
         assert cliente.put(f"/avaliacoes/{avaliacao['id']}/notas/{aluno['id']}", json={"valor": 0}, headers=escola).status_code == 204
     assert cliente.post(rota + "/publicar", json={"periodo_id": "p1"}, headers=professor_a["headers"]).json() == {"publicadas": 1}
     assert cliente.post(rota + "/publicar", json={"periodo_id": "p1"}, headers=escola).json() == {"publicadas": 0}
-    assert [a["id"] for a in cliente.get(rota, headers=headers).json()] == [com_nota[0]["id"]]
+    assert {a["id"] for a in cliente.get(rota, headers=headers).json()} == {com_nota[0]["id"]} | {a["id"] for a in automaticas}
     assert cliente.post(rota + "/publicar", headers=escola).json() == {"publicadas": 1}
-    assert {a["id"] for a in cliente.get(rota, headers=headers).json()} == {a["id"] for a in com_nota}
+    assert {a["id"] for a in cliente.get(rota, headers=headers).json()} == {a["id"] for a in com_nota + automaticas}
     assert len(cliente.get(rota, headers=professor_a["headers"]).json()) == len(todas)
+
+
+def test_aluno_ve_notas_de_recuperacao_e_final_sem_publicar_mas_p2_fica_escondida(cliente, escola, professor_a, criar_aluno_logado):
+    aluno, headers = criar_aluno_logado()
+    disciplina = professor_a["disciplina"]["id"]
+    db.matricular(aluno["id"], disciplina)
+    db.sincronizar_avaliacoes(disciplina)
+    avaliacoes = db.listar_avaliacoes(disciplina)
+    recuperacao = next(a for a in avaliacoes if a["tipo"] == "recuperacao" and a["periodo_id"] == "p2")
+    final = next(a for a in avaliacoes if a["tipo"] == "final")
+    p2 = next(a for a in avaliacoes if a["tipo"] == "obrigatoria" and a["periodo_id"] == "p2" and a["item_id"] == "i2")
+    assert recuperacao["publicada"] is True and final["publicada"] is True
+    assert p2["publicada"] is False
+    for avaliacao, valor in ((recuperacao, 7), (final, 8), (p2, 9)):
+        assert cliente.put(f"/avaliacoes/{avaliacao['id']}/notas/{aluno['id']}", json={"valor": valor}, headers=escola).status_code == 204
+    resposta = cliente.get("/portal/estado", headers=headers)
+    assert resposta.status_code == 200
+    portal = resposta.json()
+    ids = {a["id"] for a in portal["avaliacoes"]}
+    assert {recuperacao["id"], final["id"]} <= ids
+    assert p2["id"] not in ids
+    assert {n["avaliacao_id"]: n["valor"] for n in portal["notas"]} == {recuperacao["id"]: 7, final["id"]: 8}
+    equipe = cliente.get("/portal/estado", headers=escola)
+    assert equipe.status_code == 200
+    assert {n["avaliacao_id"]: n["valor"] for n in equipe.json()["notas"]} == {recuperacao["id"]: 7, final["id"]: 8, p2["id"]: 9}

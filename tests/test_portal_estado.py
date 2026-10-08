@@ -241,7 +241,10 @@ def test_aluno_recebe_so_suas_notas_matriculas_e_presencas(cliente, escola, cena
     assert [a["id"] for a in so_b["alunos"]] == [c["exclusivo_b"]["id"]]
     assert [d["id"] for d in so_b["disciplinas"]] == [c["db"]]
     assert so_b["matriculas"] == [{"aluno_id": c["exclusivo_b"]["id"], "disciplina_id": c["db"]}]
-    assert [a["id"] for a in so_b["avaliacoes"]] == [c["av_b"]["id"]]
+    assert so_b["avaliacoes"] == [
+        a for a in todos["avaliacoes"] if a["disciplina_id"] == c["db"]
+        and (a["id"] == c["av_b"]["id"] or a["tipo"] in ("recuperacao", "final"))
+    ]
     assert so_b["notas"] == [{"aluno_id": c["exclusivo_b"]["id"], "avaliacao_id": c["av_b"]["id"], "valor": 9}]
     assert [a["id"] for a in so_b["aulas"]] == [c["aula_b"]["id"]]
     assert so_b["aulas"][0]["chamada"] == [{"aluno_id": c["exclusivo_b"]["id"], "presente": True}]
