@@ -1,7 +1,8 @@
 from datetime import date, timedelta
+import re
 
 import pytest
-from psycopg2.extras import RealDictCursor
+from sqlalchemy import event
 
 import auth
 import db
@@ -265,23 +266,21 @@ def test_chamada_feita_sem_linha_do_aluno_nao_expoe_colega(cliente, escola, cena
 
 
 @pytest.mark.parametrize("perfil", ["escola", "professor", "aluno"])
-def test_consultas_do_estado_nao_crescem_com_aulas_com_chamada(cliente, escola, professor_a, cenario, monkeypatch, perfil):
+def test_consultas_do_estado_nao_crescem_com_aulas_com_chamada(cliente, escola, professor_a, cenario, request, perfil):
     headers = {"escola": escola, "professor": professor_a["headers"], "aluno": cenario["headers"]}[perfil]
     contagem = {"conexoes": 0, "consultas": 0}
-    getconn = db._pool.getconn
+    engine = db._obter_engine()
 
-    class CursorContador(RealDictCursor):
-        def execute(self, *args, **kwargs):
-            contagem["consultas"] += 1
-            return super().execute(*args, **kwargs)
+    def contar_consulta(conexao, cursor, sql, parametros, contexto, executemany):
+        contagem["consultas"] += 1
 
-    def contar_conexao(*args, **kwargs):
+    def contar_conexao(conexao, registro, proxy):
         contagem["conexoes"] += 1
-        conexao = getconn(*args, **kwargs)
-        monkeypatch.setattr(conexao, "cursor_factory", CursorContador)
-        return conexao
 
-    monkeypatch.setattr(db._pool, "getconn", contar_conexao)
+    event.listen(engine, "before_cursor_execute", contar_consulta)
+    request.addfinalizer(lambda: event.remove(engine, "before_cursor_execute", contar_consulta))
+    event.listen(engine, "checkout", contar_conexao)
+    request.addfinalizer(lambda: event.remove(engine, "checkout", contar_conexao))
     esperada = [{"aluno_id": cenario["aluno"]["id"], "presente": True}]
     if perfil != "aluno":
         esperada.append({"aluno_id": cenario["colega"]["id"], "presente": False})
@@ -513,26 +512,20 @@ def test_estado_sem_turmas_nem_eventos_devolve_listas_vazias(cliente, escola, pr
 
 
 @pytest.mark.parametrize("perfil", ["escola", "professor", "aluno"])
-def test_eventos_e_pedidos_do_estado_em_uma_consulta_cada(cliente, escola, agenda_escolar, professor_a, monkeypatch, perfil):
+def test_eventos_e_pedidos_do_estado_em_uma_consulta_cada(cliente, escola, agenda_escolar, professor_a, request, perfil):
     m = agenda_escolar
     headers = {"escola": escola, "professor": m["a"], "aluno": m["aluno"]}[perfil]
     consultas = {"eventos": 0, "pedidos": 0}
-    getconn = db._pool.getconn
+    engine = db._obter_engine()
 
-    class CursorContador(RealDictCursor):
-        def execute(self, sql, *args, **kwargs):
-            if "FROM eventos e" in str(sql):
-                consultas["eventos"] += 1
-            if "FROM pedidos_aula p" in str(sql):
-                consultas["pedidos"] += 1
-            return super().execute(sql, *args, **kwargs)
+    def contar_consulta(conexao, cursor, sql, parametros, contexto, executemany):
+        if re.search(r"\bFROM\s+eventos\b", sql):
+            consultas["eventos"] += 1
+        if re.search(r"\bFROM\s+pedidos_aula\b", sql):
+            consultas["pedidos"] += 1
 
-    def contar_conexao(*args, **kwargs):
-        conexao = getconn(*args, **kwargs)
-        monkeypatch.setattr(conexao, "cursor_factory", CursorContador)
-        return conexao
-
-    monkeypatch.setattr(db._pool, "getconn", contar_conexao)
+    event.listen(engine, "before_cursor_execute", contar_consulta)
+    request.addfinalizer(lambda: event.remove(engine, "before_cursor_execute", contar_consulta))
     antes = cliente.get("/portal/estado", headers=headers).json()
     assert consultas == {"eventos": 1, "pedidos": 1}
     for numero in range(10):

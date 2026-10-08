@@ -711,10 +711,13 @@ def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None, 
     from sqlalchemy import literal
 
     with sessao() as s:
-        turma_nome = select(Turma.nome).where(Turma.id == Aluno.turma_id).correlate(Aluno).scalar_subquery()
-        aluno = _dict_linha(s.execute(
+        aluno_id = s.scalar(
             insert(Aluno).values(nome=nome, idade=idade, matricula=matricula, media=0, turma_id=turma_id)
-            .returning(*Aluno.__table__.columns, turma_nome.label("turma_nome"))
+            .returning(Aluno.id)
+        )
+        aluno = _dict_linha(s.execute(
+            select(*Aluno.__table__.columns, Turma.nome.label("turma_nome"))
+            .outerjoin(Turma, Turma.id == Aluno.turma_id).where(Aluno.id == aluno_id)
         ).mappings().first())
         # R1: aluno novo ainda nao tem notas; media recebida e ignorada.
         if turma_id is not None:
@@ -837,16 +840,14 @@ def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
                     ))
 
         if campos:
-            turma_nome = select(Turma.nome).where(Turma.id == Aluno.turma_id).correlate(Aluno).scalar_subquery()
-            aluno = _dict_linha(s.execute(
+            aluno_id = s.scalar(
                 update(Aluno).where(Aluno.id == aluno_id).values(**campos)
-                .returning(*Aluno.__table__.columns, turma_nome.label("turma_nome"))
-            ).mappings().first())
-        else:
-            aluno = _dict_linha(s.execute(
-                select(*Aluno.__table__.columns, Turma.nome.label("turma_nome"))
-                .outerjoin(Turma, Turma.id == Aluno.turma_id).where(Aluno.id == aluno_id)
-            ).mappings().first())
+                .returning(Aluno.id)
+            )
+        aluno = _dict_linha(s.execute(
+            select(*Aluno.__table__.columns, Turma.nome.label("turma_nome"))
+            .outerjoin(Turma, Turma.id == Aluno.turma_id).where(Aluno.id == aluno_id)
+        ).mappings().first())
         if email is not None:
             inserir = pg_insert(Usuario).values(
                 email=email.lower(), senha_hash=senha_hash, perfil="aluno",
@@ -899,14 +900,17 @@ def inserir_disciplina(nome, carga_horaria, professor_id=None, turma_id=None, sa
         ativo = s.execute(select(Semestre.id).where(Semestre.encerrado_em.is_(None))).mappings().first()
         if ativo is None:
             raise ValueError("Crie um semestre antes")
-        professor_nome = select(Usuario.nome).where(Usuario.id == Disciplina.professor_id).correlate(Disciplina).scalar_subquery()
-        turma_nome = select(Turma.nome).where(Turma.id == Disciplina.turma_id).correlate(Disciplina).scalar_subquery()
-        sala_nome = select(Sala.nome).where(Sala.id == Disciplina.sala_id).correlate(Disciplina).scalar_subquery()
-        disciplina = _dict_linha(s.execute(
+        disciplina_id = s.scalar(
             insert(Disciplina).values(nome=nome, carga_horaria=carga_horaria, semestre_id=ativo["id"],
                                       professor_id=professor_id, turma_id=turma_id, sala_id=sala_id)
-            .returning(*Disciplina.__table__.columns, professor_nome.label("professor_nome"),
-                       turma_nome.label("turma_nome"), sala_nome.label("sala_nome"))
+            .returning(Disciplina.id)
+        )
+        disciplina = _dict_linha(s.execute(
+            select(*Disciplina.__table__.columns, Usuario.nome.label("professor_nome"),
+                   Turma.nome.label("turma_nome"), Sala.nome.label("sala_nome"))
+            .outerjoin(Usuario, Usuario.id == Disciplina.professor_id)
+            .outerjoin(Turma, Turma.id == Disciplina.turma_id)
+            .outerjoin(Sala, Sala.id == Disciplina.sala_id).where(Disciplina.id == disciplina_id)
         ).mappings().first())
         # R3: a disciplina e as matriculas dos alunos da turma nascem juntas.
         if turma_id is not None:
@@ -957,13 +961,16 @@ def atualizar_disciplina(disciplina_id, **campos):
         atual = s.execute(
             select(Disciplina.turma_id).where(Disciplina.id == disciplina_id).with_for_update()
         ).mappings().first()
-        professor_nome = select(Usuario.nome).where(Usuario.id == Disciplina.professor_id).correlate(Disciplina).scalar_subquery()
-        turma_nome = select(Turma.nome).where(Turma.id == Disciplina.turma_id).correlate(Disciplina).scalar_subquery()
-        sala_nome = select(Sala.nome).where(Sala.id == Disciplina.sala_id).correlate(Disciplina).scalar_subquery()
-        disciplina = _dict_linha(s.execute(
+        atualizado = s.scalar(
             update(Disciplina).where(Disciplina.id == disciplina_id).values(**campos)
-            .returning(*Disciplina.__table__.columns, professor_nome.label("professor_nome"),
-                       turma_nome.label("turma_nome"), sala_nome.label("sala_nome"))
+            .returning(Disciplina.id)
+        )
+        disciplina = _dict_linha(s.execute(
+            select(*Disciplina.__table__.columns, Usuario.nome.label("professor_nome"),
+                   Turma.nome.label("turma_nome"), Sala.nome.label("sala_nome"))
+            .outerjoin(Usuario, Usuario.id == Disciplina.professor_id)
+            .outerjoin(Turma, Turma.id == Disciplina.turma_id)
+            .outerjoin(Sala, Sala.id == Disciplina.sala_id).where(Disciplina.id == atualizado)
         ).mappings().first())
         if campos.get("turma_id") is not None and campos["turma_id"] != atual["turma_id"]:
             # R4: limpar a turma nao altera matriculas; trocar so afeta o semestre ativo.
@@ -1235,6 +1242,7 @@ def trocar_senha(usuario_id, senha_hash):
 # --------------------------------------------------------------------------
 
 def buscar_regra_avaliacao(cursor=None):
+    from sqlalchemy import inspect
     from models import RegraAvaliacao
 
     if cursor is None:
@@ -1254,15 +1262,18 @@ def buscar_regra_avaliacao(cursor=None):
     linha = cursor.execute(select(RegraAvaliacao.dados).where(RegraAvaliacao.id == 1)).mappings().first()
     if linha is not None:
         return linha["dados"]
-    semestre = _dict_linha(cursor.execute(
-        select(*Semestre.__table__.columns).where(Semestre.encerrado_em.is_(None))
-    ).mappings().first())
-    if semestre is None:
+    semestre = None
+    # O esquema legado ainda não tem semestres durante a preparação da migração.
+    if inspect(cursor.connection()).has_table("semestres"):
         semestre = _dict_linha(cursor.execute(
-            select(*Semestre.__table__.columns).order_by(Semestre.id.desc())
+            select(*Semestre.__table__.columns).where(Semestre.encerrado_em.is_(None))
         ).mappings().first())
         if semestre is None:
-            semestre = {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
+            semestre = _dict_linha(cursor.execute(
+                select(*Semestre.__table__.columns).order_by(Semestre.id.desc())
+            ).mappings().first())
+    if semestre is None:
+        semestre = {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
     meio = semestre["inicio"] + (semestre["fim"] - semestre["inicio"]) // 2
     return {
         "tipo": "Semestre",
@@ -1737,10 +1748,14 @@ def registrar_chamada(disciplina_id, data, presencas):
 
 
 def listar_aulas(disciplina_id):
+    from sqlalchemy import literal_column
+
+    # A migração também lê aulas antes de acrescentar as colunas novas.
     with sessao() as s:
-        return [_dict_modelo(item) for item in s.scalars(
-            select(Aula).where(Aula.disciplina_id == disciplina_id).order_by(Aula.data)
-        )]
+        return [dict(linha) for linha in s.execute(
+            select(literal_column("*")).select_from(Aula)
+            .where(Aula.disciplina_id == disciplina_id).order_by(Aula.data)
+        ).mappings()]
 
 
 def aulas_das_disciplinas(disciplina_ids):
@@ -1830,18 +1845,21 @@ def linhas_frequencia_aluno(aluno_id, professor_id=None):
 # --------------------------------------------------------------------------
 
 def inserir_aviso(titulo, mensagem, data, disciplina_id=None, autor_id=None):
+    from sqlalchemy import literal_column
+
     with sessao() as s:
-        colunas = list(Aviso.__table__.columns)
+        insercao = insert(Aviso).values(titulo=titulo, mensagem=mensagem, data=data)
+        # Avisos gerais também são criados no esquema anterior à migração dos vínculos.
+        consulta = select(literal_column("*")).select_from(Aviso)
         if disciplina_id is not None or autor_id is not None:
-            colunas += [
-                select(Disciplina.nome).where(Disciplina.id == Aviso.disciplina_id)
-                .correlate(Aviso).scalar_subquery().label("disciplina_nome"),
-                select(Usuario.nome).where(Usuario.id == Aviso.autor_id)
-                .correlate(Aviso).scalar_subquery().label("autor_nome"),
-            ]
+            insercao = insercao.values(disciplina_id=disciplina_id, autor_id=autor_id)
+            consulta = select(
+                *Aviso.__table__.columns, Disciplina.nome.label("disciplina_nome"),
+                Usuario.nome.label("autor_nome")
+            ).outerjoin(Disciplina, Disciplina.id == Aviso.disciplina_id).outerjoin(Usuario, Usuario.id == Aviso.autor_id)
+        aviso_id = s.scalar(insercao.returning(Aviso.id))
         return _dict_linha(s.execute(
-            insert(Aviso).values(titulo=titulo, mensagem=mensagem, data=data,
-                                 disciplina_id=disciplina_id, autor_id=autor_id).returning(*colunas)
+            consulta.where(Aviso.id == aviso_id)
         ).mappings().first())
 
 
@@ -1872,13 +1890,15 @@ def buscar_aviso(aviso_id):
 
 def atualizar_aviso(aviso_id, **campos):
     with sessao() as s:
-        return _dict_linha(s.execute(
+        atualizado = s.scalar(
             update(Aviso).where(Aviso.id == aviso_id).values(**campos)
-            .returning(*Aviso.__table__.columns,
-                       select(Disciplina.nome).where(Disciplina.id == Aviso.disciplina_id)
-                       .correlate(Aviso).scalar_subquery().label("disciplina_nome"),
-                       select(Usuario.nome).where(Usuario.id == Aviso.autor_id)
-                       .correlate(Aviso).scalar_subquery().label("autor_nome"))
+            .returning(Aviso.id)
+        )
+        return _dict_linha(s.execute(
+            select(*Aviso.__table__.columns, Disciplina.nome.label("disciplina_nome"),
+                   Usuario.nome.label("autor_nome"))
+            .outerjoin(Disciplina, Disciplina.id == Aviso.disciplina_id)
+            .outerjoin(Usuario, Usuario.id == Aviso.autor_id).where(Aviso.id == atualizado)
         ).mappings().first())
 
 

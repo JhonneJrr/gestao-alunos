@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 from psycopg2.errors import CheckViolation
-from psycopg2.extras import RealDictCursor
+from sqlalchemy import event
 
 import db
 import regras
@@ -130,24 +130,18 @@ def test_ocupacoes_choque_com_grade_da_409_sem_gravar(cliente, escola, professor
 
 
 @pytest.mark.parametrize("rota", ["/professores", "/portal/estado"])
-def test_ocupacoes_listadas_em_uma_consulta(cliente, escola, professor_a, professor_b, monkeypatch, rota):
+def test_ocupacoes_listadas_em_uma_consulta(cliente, escola, professor_a, professor_b, request, rota):
     ocupacao = {**horario(), "motivo": "Outra escola"}
     db.salvar_ocupacoes(professor_a["usuario"]["id"], [ocupacao])
     consultas = []
-    getconn = db._pool.getconn
+    engine = db._obter_engine()
 
-    class CursorContador(RealDictCursor):
-        def execute(self, sql, *args, **kwargs):
-            if "FROM professor_ocupacoes" in str(sql):
-                consultas.append(sql)
-            return super().execute(sql, *args, **kwargs)
+    def contar_consulta(conexao, cursor, sql, parametros, contexto, executemany):
+        if "FROM professor_ocupacoes" in sql:
+            consultas.append(sql)
 
-    def contar_conexao(*args, **kwargs):
-        conexao = getconn(*args, **kwargs)
-        monkeypatch.setattr(conexao, "cursor_factory", CursorContador)
-        return conexao
-
-    monkeypatch.setattr(db._pool, "getconn", contar_conexao)
+    event.listen(engine, "before_cursor_execute", contar_consulta)
+    request.addfinalizer(lambda: event.remove(engine, "before_cursor_execute", contar_consulta))
     for quantidade in (2, 5):
         if quantidade == 5:
             for numero in range(3):
