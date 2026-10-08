@@ -231,6 +231,7 @@ def test_frequencia_geral_soma_aulas_na_situacao_portal_e_dashboard(cliente, esc
     for d in (curta, longa):
         av = avaliacao(cliente, escola, d["id"])
         db.lancar_nota(av["id"], aluno["id"], 6)
+        assert db.publicar_avaliacoes(d["id"]) == 1
     for d, quantidade, presente in ((curta, 10, False), (longa, 90, True)):
         for i in range(quantidade):
             db.registrar_chamada(d["id"], date.today() + timedelta(days=i), [

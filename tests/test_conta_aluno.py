@@ -459,7 +459,7 @@ def test_csv_inexistente_404_e_existente_sem_dados_200(cliente, prof):
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     disciplina = db.inserir_disciplina("Python", 40)
     casos = [
-        ("/alunos/999/boletim.csv", f"/alunos/{aluno['id']}/boletim.csv", "Disciplina;Avaliação;Peso;Nota;Média;Parcial"),
+        ("/alunos/999/boletim.csv", f"/alunos/{aluno['id']}/boletim.csv", "Disciplina;Avaliação;Peso;Nota;Média;Parcial;Situação"),
         ("/disciplinas/999/frequencia.csv", f"/disciplinas/{disciplina['id']}/frequencia.csv", "Matrícula;Nome;Presenças;Aulas;Frequência (%)"),
     ]
     for inexistente, existente, cabecalho in casos:

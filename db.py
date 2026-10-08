@@ -745,10 +745,14 @@ def _alunos_com_media(professor_id):
         bindparam("aluno_ids", list(medias), type_=ARRAY(Integer)),
         bindparam("medias", list(medias.values()), type_=ARRAY(Numeric))
     ).table_valued(column("id", Integer), column("media", Numeric)).render_derived(name="m")
-    consulta = select(
-        Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id, Turma.nome.label("turma_nome"),
-        cast(func.coalesce(m.c.media, literal_column("0")), Numeric(4, 2)).label("media")
-    ).outerjoin(Turma, Turma.id == Aluno.turma_id).outerjoin(m, m.c.id == Aluno.id)
+    media_aluno = cast(func.coalesce(m.c.media, literal_column("0")), Numeric(4, 2)).label("media")
+    turma_nome = Turma.nome.label("turma_nome")
+    # Ordem das colunas igual a da versao anterior: sem professor, a media vem antes da turma.
+    if professor_id is None:
+        colunas = (Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, media_aluno, Aluno.turma_id, turma_nome)
+    else:
+        colunas = (Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id, turma_nome, media_aluno)
+    consulta = select(*colunas).outerjoin(Turma, Turma.id == Aluno.turma_id).outerjoin(m, m.c.id == Aluno.id)
     compilada = consulta.compile(dialect=dialect(paramstyle="format"))
     return f"({compilada})", tuple(compilada.params[nome] for nome in compilada.positiontup)
 
