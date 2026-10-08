@@ -1,4 +1,5 @@
 from copy import deepcopy
+from decimal import Decimal
 
 import pytest
 
@@ -33,27 +34,44 @@ def avaliacao(id, periodo_id="p1", tipo="obrigatoria", peso=1, publicada=True):
 
 
 @pytest.mark.parametrize("modo, valor, esperado", [
-    ("0,1", 0, 0),
+    ("0,1", 0, 0.0),
     ("0,1", 6.04, 6.0),
     ("0,1", 6.05, 6.1),  # Meio: 6,05 sobe para 6,1.
     ("0,1", 6.06, 6.1),
     ("0,1", 7.25, 7.3),  # Meio: 7,25 sobe para 7,3.
     ("0,1", 5.95, 6.0),  # Meio: 5,95 sobe para 6,0.
     ("0,1", 0.15, 0.2),
-    ("0,1", 10, 10),
+    ("0,1", 10, 10.0),
     ("0,5", 6.24, 6.0),
     ("0,5", 6.25, 6.5),  # Meio: 6,25 sobe para 6,5.
     ("0,5", 6.26, 6.5),
     ("0,5", 7.25, 7.5),  # Meio: 7,25 sobe para 7,5.
     ("0,5", 5.75, 6.0),
-    ("inteiro", 6.49, 6),
-    ("inteiro", 6.5, 7),  # Meio: 6,5 sobe para 7.
-    ("inteiro", 6.51, 7),
-    ("inteiro", 7.5, 8),
-    ("inteiro", 5.5, 6),
+    ("inteiro", 6.49, 6.0),
+    ("inteiro", 6.5, 7.0),  # Meio: 6,5 sobe para 7.
+    ("inteiro", 6.51, 7.0),
+    ("inteiro", 7.5, 8.0),
+    ("inteiro", 5.5, 6.0),
 ])
 def test_arred_meios_sempre_para_cima(modo, valor, esperado):
-    assert arred(valor, modo) == esperado
+    resultado = arred(valor, modo)
+    assert resultado == esperado
+    assert isinstance(resultado, float)
+
+
+@pytest.mark.parametrize("numero", [float, Decimal])
+@pytest.mark.parametrize("modo, valor, esperado", [
+    ("0,1", "3.3499999999999996", 3.4),  # Em float64, x * 10 vira 33.5.
+    ("0,1", "2.3499999999999996", 2.3),  # x * 10 fica abaixo de 23.5.
+    ("0,5", "0.24999999999999997", 0.5),  # x * 2 + 0.5 vira 1.0.
+    ("0,5", "0.24999999999999994", 0.0),
+    ("inteiro", "0.49999999999999994", 1.0),  # x + 0.5 vira 1.0.
+    ("inteiro", "0.4999999999999999", 0.0),
+])
+def test_arred_paridade_float64_com_js(numero, modo, valor, esperado):
+    resultado = arred(numero(valor), modo)
+    assert resultado == esperado
+    assert isinstance(resultado, float)
 
 
 def test_nota_ausente_zero_e_publicacao():
@@ -65,6 +83,45 @@ def test_nota_ausente_zero_e_publicacao():
     assert nota(publicada, {1: None}, False) is None
     assert nota(rascunho, notas, False) == 8
     assert nota(rascunho, notas, True) is None
+
+
+def test_nota_decimal_sai_como_float():
+    resultado = nota(avaliacao(1), {1: Decimal("6.3")})
+    assert resultado == 6.3
+    assert isinstance(resultado, float)
+
+
+@pytest.mark.parametrize("numero", [float, Decimal])
+def test_media_periodo_meio_em_float64_com_pesos_iguais(regra, numero):
+    avaliacoes = [avaliacao(1, peso=numero("1")), avaliacao(2, peso=numero("1"))]
+    # (3.8 + 2.9) / 2 = 3.3499999999999996; multiplicar por 10 vira 33.5.
+    resultado = media_periodo("p1", regra, avaliacoes, {1: numero("3.8"), 2: numero("2.9")})
+    assert resultado == {"m": 3.4, "parcial": False, "rec": False}
+    assert isinstance(resultado["m"], float)
+
+
+@pytest.mark.parametrize("numero", [float, Decimal])
+def test_media_periodo_soma_em_float64_na_ordem_do_js(regra, numero):
+    avaliacoes = [avaliacao(i, peso=numero("1")) for i in range(10)]
+    notas = {i: numero("0.6") for i in range(9)}
+    notas[9] = numero("0.1")
+    # Soma sequencial: 5.499999999999999; média: 0.5499999999999999.
+    resultado = media_periodo("p1", regra, avaliacoes, notas)
+    assert resultado == {"m": 0.5, "parcial": False, "rec": False}
+    assert isinstance(resultado["m"], float)
+
+
+@pytest.mark.parametrize("modo", ["menor", "media"])
+def test_media_periodo_recuperacao_decimal_em_float64(regra, modo):
+    regra["recuperacao"]["modo"] = modo
+    avaliacoes = [
+        avaliacao(1, peso=Decimal("1")), avaliacao(2, peso=Decimal("1")),
+        avaliacao(3, tipo="recuperacao", peso=Decimal("0")),
+    ]
+    notas = {1: Decimal("2.9"), 2: Decimal("2.9"), 3: Decimal("3.8")}
+    resultado = media_periodo("p1", regra, avaliacoes, notas)
+    assert resultado == {"m": 3.4 if modo == "menor" else 3.8, "parcial": False, "rec": True}
+    assert isinstance(resultado["m"], float)
 
 
 def test_media_periodo_pondera_pesos_e_isola_periodo(regra):
@@ -205,6 +262,43 @@ def test_media_ano_media_simples_dos_periodos_na_ordem_da_regra(regra):
     }
 
 
+@pytest.mark.parametrize("numero", [float, Decimal])
+def test_media_ano_meio_em_float64(regra, numero):
+    avaliacoes = [avaliacao(1, peso=numero("1")), avaliacao(2, periodo_id="p2", peso=numero("1"))]
+    resultado = media_ano(regra, avaliacoes, {1: numero("3.8"), 2: numero("2.9")})
+    assert resultado == {
+        "ano": 3.4, "fin": None, "m": 3.4, "parcial": False,
+        "periodos": [
+            {"m": 3.8, "parcial": False, "rec": False},
+            {"m": 2.9, "parcial": False, "rec": False},
+        ],
+    }
+    assert isinstance(resultado["ano"], float)
+    assert isinstance(resultado["m"], float)
+
+
+@pytest.mark.parametrize("numero", [float, Decimal])
+def test_media_ano_final_meio_em_float64(regra, numero):
+    regra["mediaMin"] = numero("6.3")
+    avaliacoes = [avaliacao(1, peso=numero("1")), avaliacao(2, periodo_id="final", tipo="final", peso=0)]
+    resultado = media_ano(regra, avaliacoes, {1: numero("3.8"), 2: numero("2.9")})
+    assert resultado["ano"] == 3.8
+    assert resultado["fin"] == 2.9
+    assert resultado["m"] == 3.4
+    assert isinstance(resultado["fin"], float)
+    assert isinstance(resultado["m"], float)
+
+
+def test_media_ano_minimo_decimal_compara_em_float64(regra):
+    regra["mediaMin"] = Decimal("6.3")
+    avaliacoes = [avaliacao(1, peso=Decimal("1")), avaliacao(2, periodo_id="final", tipo="final", peso=0)]
+    resultado = media_ano(regra, avaliacoes, {1: Decimal("6.3"), 2: Decimal("0")})
+    assert resultado["ano"] == 6.3
+    assert resultado["fin"] == 0.0
+    assert resultado["m"] == 6.3
+    assert isinstance(resultado["m"], float)
+
+
 def test_media_ano_sem_notas_ignora_final_isolada(regra):
     avaliacoes = [avaliacao(1), avaliacao(2, periodo_id="final", tipo="final", peso=0)]
     assert media_ano(regra, avaliacoes, {1: 0}) == {
@@ -316,6 +410,17 @@ def test_situacao_respeita_limites_da_regra(regra):
     assert situacao(regra, resultado, 79.9, False, True) == {"texto": "Abaixo da frequência", "ok": False}
     resultado["m"] = 6.9
     assert situacao(regra, resultado, 80, False, True) == {"texto": "Reprovado", "ok": False}
+
+
+@pytest.mark.parametrize("numero", [float, Decimal])
+def test_situacao_limites_em_float64(regra, numero):
+    regra["mediaMin"] = Decimal("6.3")
+    regra["freqMin"] = Decimal("75.1")
+    resultado = {"m": numero("6.3"), "fin": numero("0")}
+    assert situacao(regra, resultado, numero("75.1"), False, True) == {"texto": "Aprovado", "ok": True}
+    assert situacao(regra, resultado, numero("75.0"), False, True) == {"texto": "Abaixo da frequência", "ok": False}
+    resultado["m"] = numero("6.2")
+    assert situacao(regra, resultado, numero("75.1"), False, True) == {"texto": "Reprovado", "ok": False}
 
 
 def test_calculos_nao_alteram_entradas(regra):

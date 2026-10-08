@@ -611,7 +611,8 @@ class RegraAvaliacao(BaseModel):
         try:
             return validar(dados)
         except ValidationError as erro:
-            causa = erro.errors()[0].get("ctx", {}).get("error")
+            falha = erro.errors()[0]
+            causa = falha.get("ctx", {}).get("error") if falha["type"] == "value_error" else None
             mensagem = str(causa) if causa else "Regra de avaliação inválida: confira os campos obrigatórios, tipos e datas."
             raise PydanticCustomError("regra_invalida", mensagem)
 
