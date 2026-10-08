@@ -549,21 +549,25 @@ def encerrar_semestre(semestre_id):
 
 
 def linhas_resumo_semestre(semestre_id):
-    linhas = consultar(
-        """
-        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, m.aluno_id,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id
-                AND au.status = 'agendada'
-                AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
-               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
-                WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
-        FROM disciplinas d
-        LEFT JOIN matriculas m ON m.disciplina_id = d.id
-        WHERE d.semestre_id = %s
-        ORDER BY d.id, m.aluno_id
-        """,
-        (semestre_id,),
-    )
+    from sqlalchemy import literal
+
+    tem_presencas = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    aulas = select(func.count()).select_from(Aula).where(
+        Aula.disciplina_id == Disciplina.id, Aula.status == "agendada", tem_presencas
+    ).correlate(Disciplina).scalar_subquery()
+    presentes = select(func.count()).select_from(Presenca).join(Aula, Aula.id == Presenca.aula_id).where(
+        Aula.disciplina_id == Disciplina.id, Presenca.aluno_id == Matricula.aluno_id,
+        Presenca.presente.is_(True)
+    ).correlate(Disciplina, Matricula).scalar_subquery()
+    with sessao() as s:
+        linhas = [dict(linha) for linha in s.execute(
+            select(Disciplina.id.label("d_id"), Disciplina.nome.label("d_nome"),
+                   Disciplina.carga_horaria, Matricula.aluno_id,
+                   aulas.label("aulas"), presentes.label("presentes"))
+            .outerjoin(Matricula, Matricula.disciplina_id == Disciplina.id)
+            .where(Disciplina.semestre_id == literal(semestre_id, type_=Disciplina.semestre_id.type))
+            .order_by(Disciplina.id, Matricula.aluno_id)
+        ).mappings()]
     regra = buscar_regra_avaliacao()
     medias = {}
     for aluno_id in {l["aluno_id"] for l in linhas if l["aluno_id"] is not None}:
@@ -579,119 +583,119 @@ def linhas_resumo_semestre(semestre_id):
 # --------------------------------------------------------------------------
 
 def listar_grade(disciplina_id):
-    return consultar(
-        """
-        SELECT dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(hora_fim, 'HH24:MI') AS hora_fim, sala_id
-        FROM grade WHERE disciplina_id = %s ORDER BY dia_semana, hora_inicio
-        """,
-        (disciplina_id,),
-    )
+    from sqlalchemy import literal
+    from models import Grade
+
+    hora_inicio = func.to_char(Grade.hora_inicio, "HH24:MI").label("hora_inicio")
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            select(Grade.dia_semana, hora_inicio,
+                   func.to_char(Grade.hora_fim, "HH24:MI").label("hora_fim"), Grade.sala_id)
+            .where(Grade.disciplina_id == literal(disciplina_id, type_=Grade.disciplina_id.type))
+            .order_by(Grade.dia_semana, hora_inicio)
+        ).mappings()]
 
 
 def grades_do_professor(professor_id, semestre_id, disciplina_id=None):
-    condicao = ""
-    valores = [professor_id, semestre_id]
-    if disciplina_id is not None:
-        condicao = "AND d.id <> %s"
-        valores.append(disciplina_id)
-    return consultar(
-        f"""
-        SELECT d.id AS disciplina_id, d.nome AS disciplina_nome, g.dia_semana,
-               to_char(g.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(g.hora_fim, 'HH24:MI') AS hora_fim
-        FROM grade g JOIN disciplinas d ON d.id = g.disciplina_id
-        WHERE d.professor_id = %s AND d.semestre_id = %s {condicao}
-        ORDER BY d.id, g.dia_semana, g.hora_inicio
-        """,
-        tuple(valores),
+    from sqlalchemy import literal
+    from models import Grade
+
+    consulta = select(
+        Disciplina.id.label("disciplina_id"), Disciplina.nome.label("disciplina_nome"), Grade.dia_semana,
+        func.to_char(Grade.hora_inicio, "HH24:MI").label("hora_inicio"),
+        func.to_char(Grade.hora_fim, "HH24:MI").label("hora_fim")
+    ).select_from(Grade).join(Disciplina, Disciplina.id == Grade.disciplina_id).where(
+        Disciplina.professor_id == literal(professor_id, type_=Disciplina.professor_id.type),
+        Disciplina.semestre_id == literal(semestre_id, type_=Disciplina.semestre_id.type)
     )
+    if disciplina_id is not None:
+        consulta = consulta.where(Disciplina.id != disciplina_id)
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            consulta.order_by(Disciplina.id, Grade.dia_semana, Grade.hora_inicio)
+        ).mappings()]
 
 
 def grades_do_semestre(semestre_id, disciplina_id=None):
+    from sqlalchemy import literal
+    from models import Grade
+
     # Grade das outras disciplinas do semestre; sala_id já é a sala efetiva (a do item ou a da disciplina).
-    return consultar(
-        """
-        SELECT d.id AS disciplina_id, d.nome AS disciplina_nome, d.professor_id, d.turma_id,
-               t.nome AS turma_nome, COALESCE(g.sala_id, d.sala_id) AS sala_id, sa.nome AS sala_nome,
-               g.dia_semana, to_char(g.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(g.hora_fim, 'HH24:MI') AS hora_fim
-        FROM grade g JOIN disciplinas d ON d.id = g.disciplina_id
-        LEFT JOIN turmas t ON t.id = d.turma_id
-        LEFT JOIN salas sa ON sa.id = COALESCE(g.sala_id, d.sala_id)
-        WHERE d.semestre_id = %s AND d.id IS DISTINCT FROM %s
-        ORDER BY d.id, g.dia_semana, g.hora_inicio
-        """,
-        (semestre_id, disciplina_id),
-    )
+    sala_id = func.coalesce(Grade.sala_id, Disciplina.sala_id)
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            select(Disciplina.id.label("disciplina_id"), Disciplina.nome.label("disciplina_nome"),
+                   Disciplina.professor_id, Disciplina.turma_id, Turma.nome.label("turma_nome"),
+                   sala_id.label("sala_id"), Sala.nome.label("sala_nome"), Grade.dia_semana,
+                   func.to_char(Grade.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(Grade.hora_fim, "HH24:MI").label("hora_fim"))
+            .select_from(Grade).join(Disciplina, Disciplina.id == Grade.disciplina_id)
+            .outerjoin(Turma, Turma.id == Disciplina.turma_id).outerjoin(Sala, Sala.id == sala_id)
+            .where(Disciplina.semestre_id == literal(semestre_id, type_=Disciplina.semestre_id.type),
+                   Disciplina.id.is_distinct_from(disciplina_id))
+            .order_by(Disciplina.id, Grade.dia_semana, Grade.hora_inicio)
+        ).mappings()]
 
 
 def grades_do_aluno(aluno_id, semestre_id, disciplina_id):
-    return consultar(
-        """
-        SELECT d.nome AS disciplina_nome, g.dia_semana,
-               to_char(g.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(g.hora_fim, 'HH24:MI') AS hora_fim
-        FROM matriculas m JOIN disciplinas d ON d.id = m.disciplina_id
-        JOIN grade g ON g.disciplina_id = d.id
-        WHERE m.aluno_id = %s AND d.semestre_id = %s AND d.id <> %s
-        ORDER BY d.id, g.dia_semana, g.hora_inicio
-        """,
-        (aluno_id, semestre_id, disciplina_id),
-    )
+    from sqlalchemy import literal
+    from models import Grade
+
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            select(Disciplina.nome.label("disciplina_nome"), Grade.dia_semana,
+                   func.to_char(Grade.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(Grade.hora_fim, "HH24:MI").label("hora_fim"))
+            .select_from(Matricula).join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+            .join(Grade, Grade.disciplina_id == Disciplina.id)
+            .where(Matricula.aluno_id == literal(aluno_id, type_=Matricula.aluno_id.type),
+                   Disciplina.semestre_id == literal(semestre_id, type_=Disciplina.semestre_id.type),
+                   Disciplina.id != literal(disciplina_id, type_=Disciplina.id.type))
+            .order_by(Disciplina.id, Grade.dia_semana, Grade.hora_inicio)
+        ).mappings()]
 
 
 def salvar_grade(disciplina_id, itens):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            """
-            SELECT s.inicio, s.fim FROM semestres s
-            JOIN disciplinas d ON d.semestre_id = s.id WHERE d.id = %s
-            """,
-            (disciplina_id,),
-        )
-        semestre = cursor.fetchone()
-        cursor.execute("DELETE FROM grade WHERE disciplina_id = %s", (disciplina_id,))
+    from sqlalchemy import literal
+    from models import Grade
+
+    with sessao() as s:
+        semestre = s.execute(
+            select(Semestre.inicio, Semestre.fim).join(Disciplina, Disciplina.semestre_id == Semestre.id)
+            .where(Disciplina.id == disciplina_id)
+        ).mappings().first()
+        s.execute(delete(Grade).where(Grade.disciplina_id == disciplina_id))
         itens = sorted(itens, key=lambda item: (item["dia_semana"], item["hora_inicio"]))
         for item in itens:
-            cursor.execute(
-                """INSERT INTO grade (disciplina_id, dia_semana, hora_inicio, hora_fim, sala_id)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                (disciplina_id, item["dia_semana"], item["hora_inicio"], item["hora_fim"], item.get("sala_id")),
-            )
+            s.execute(insert(Grade).values(
+                disciplina_id=disciplina_id, dia_semana=item["dia_semana"],
+                hora_inicio=item["hora_inicio"], hora_fim=item["hora_fim"], sala_id=item.get("sala_id")
+            ))
         hoje = date.today()
-        cursor.execute(
-            """
-            DELETE FROM aulas WHERE disciplina_id = %s AND origem = 'grade' AND data >= %s
-            AND status = 'agendada' AND remarcada_de IS NULL
-            AND NOT EXISTS (SELECT 1 FROM presencas WHERE aula_id = aulas.id)
-            """,
-            (disciplina_id, hoje),
-        )
+        tem_presencas = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+        s.execute(delete(Aula).where(
+            Aula.disciplina_id == disciplina_id, Aula.origem == "grade", Aula.data >= hoje,
+            Aula.status == "agendada", Aula.remarcada_de.is_(None), ~tem_presencas
+        ).execution_options(synchronize_session=False))
         aulas_geradas = 0
         dia = max(semestre["inicio"], hoje)
         while dia <= semestre["fim"]:
             for item in itens:
                 if dia.isoweekday() == item["dia_semana"]:
-                    cursor.execute(
-                        """
-                        INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
-                        SELECT %s, %s, %s, %s, 'grade'
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM aulas WHERE disciplina_id = %s AND remarcada_de = %s
-                        )
-                        ON CONFLICT (disciplina_id, data) DO NOTHING
-                        """,
-                        (disciplina_id, dia, item["hora_inicio"], item["hora_fim"], disciplina_id, dia),
-                    )
-                    aulas_geradas += cursor.rowcount
+                    remarcada = select(Aula.id).where(
+                        Aula.disciplina_id == disciplina_id, Aula.remarcada_de == dia
+                    ).exists()
+                    aulas_geradas += s.execute(
+                        pg_insert(Aula).from_select(
+                            ["disciplina_id", "data", "hora_inicio", "hora_fim", "origem"],
+                            select(literal(disciplina_id), literal(dia),
+                                   literal(item["hora_inicio"], type_=Aula.hora_inicio.type),
+                                   literal(item["hora_fim"], type_=Aula.hora_fim.type), literal("grade"))
+                            .where(~remarcada)
+                        ).on_conflict_do_nothing(index_elements=[Aula.disciplina_id, Aula.data])
+                    ).rowcount
             dia += timedelta(days=1)
-        conexao.commit()
         return aulas_geradas
-    finally:
-        conexao.close()
 
 
 # --------------------------------------------------------------------------
@@ -699,175 +703,176 @@ def salvar_grade(disciplina_id, itens):
 # --------------------------------------------------------------------------
 
 def inserir_aluno(nome, idade, matricula, media=0, email=None, senha_hash=None, turma_id=None):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            """
-            INSERT INTO alunos (nome, idade, matricula, media, turma_id)
-            VALUES (%s, %s, %s, 0, %s)
-            RETURNING *, (SELECT nome FROM turmas WHERE id = alunos.turma_id) AS turma_nome
-            """,
-            (nome, idade, matricula, turma_id),
-        )
-        aluno = cursor.fetchone()
+    from sqlalchemy import literal
+
+    with sessao() as s:
+        turma_nome = select(Turma.nome).where(Turma.id == Aluno.turma_id).correlate(Aluno).scalar_subquery()
+        aluno = _dict_linha(s.execute(
+            insert(Aluno).values(nome=nome, idade=idade, matricula=matricula, media=0, turma_id=turma_id)
+            .returning(*Aluno.__table__.columns, turma_nome.label("turma_nome"))
+        ).mappings().first())
         # R1: aluno novo ainda nao tem notas; media recebida e ignorada.
         if turma_id is not None:
-            cursor.execute("""
-                INSERT INTO matriculas (aluno_id, disciplina_id)
-                SELECT %s, d.id FROM disciplinas d
-                JOIN semestres s ON s.id = d.semestre_id
-                WHERE d.turma_id = %s AND s.encerrado_em IS NULL
-                ORDER BY d.id
-                ON CONFLICT DO NOTHING
-            """, (aluno["id"], turma_id))
+            s.execute(pg_insert(Matricula).from_select(
+                ["aluno_id", "disciplina_id"],
+                select(literal(aluno["id"]), Disciplina.id)
+                .join(Semestre, Semestre.id == Disciplina.semestre_id)
+                .where(Disciplina.turma_id == turma_id, Semestre.encerrado_em.is_(None))
+                .order_by(Disciplina.id)
+            ).on_conflict_do_nothing())
         if email is not None:
-            cursor.execute(
-                """
-                INSERT INTO usuarios (email, senha_hash, perfil, aluno_id, senha_provisoria)
-                VALUES (%s, %s, 'aluno', %s, TRUE)
-                """,
-                (email.lower(), senha_hash, aluno["id"]),
-            )
-        conexao.commit()
-        cursor.close()
+            s.execute(insert(Usuario).values(
+                email=email.lower(), senha_hash=senha_hash, perfil="aluno",
+                aluno_id=aluno["id"], senha_provisoria=True
+            ))
         return aluno
-    finally:
-        conexao.close()
 
 
 def _alunos_com_media(professor_id):
+    from sqlalchemy import Integer, Numeric, bindparam, cast, column, literal_column
+    from sqlalchemy.dialects.postgresql import ARRAY, dialect
+
     medias = {aluno_id: regras.media_simples(valores) for aluno_id, valores in medias_por_aluno(professor_id).items()}
-    return """(
-        SELECT al.id, al.nome, al.idade, al.matricula, al.turma_id, t.nome AS turma_nome,
-               COALESCE(m.media, 0)::numeric(4,2) AS media
-        FROM alunos al
-        LEFT JOIN turmas t ON t.id = al.turma_id
-        LEFT JOIN unnest(%s::integer[], %s::numeric[]) AS m(id, media) ON m.id = al.id
-    )""", (list(medias), list(medias.values()))
+    m = func.unnest(
+        bindparam("aluno_ids", list(medias), type_=ARRAY(Integer)),
+        bindparam("medias", list(medias.values()), type_=ARRAY(Numeric))
+    ).table_valued(column("id", Integer), column("media", Numeric)).render_derived(name="m")
+    consulta = select(
+        Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id, Turma.nome.label("turma_nome"),
+        cast(func.coalesce(m.c.media, literal_column("0")), Numeric(4, 2)).label("media")
+    ).outerjoin(Turma, Turma.id == Aluno.turma_id).outerjoin(m, m.c.id == Aluno.id)
+    compilada = consulta.compile(dialect=dialect(paramstyle="format"))
+    return f"({compilada})", tuple(compilada.params[nome] for nome in compilada.positiontup)
 
 
 def listar_alunos(idade_minima=None, media_minima=None, q=None, pagina=1, tamanho=10, professor_id=None):
+    from sqlalchemy import text
+
     tabela, parametros = _alunos_com_media(professor_id)
+    alunos = text(tabela[1:-1].replace("%s", "(:aluno_ids)", 1).replace("%s", "(:medias)", 1)).columns(
+        Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id,
+        turma_nome=Turma.nome.type, media=Aluno.media.type
+    ).subquery("alunos")
     condicoes = []
-    valores = list(parametros)
     if professor_id is not None:
-        condicoes.append("""EXISTS (SELECT 1 FROM matriculas m
-            JOIN disciplinas d ON d.id = m.disciplina_id
-            WHERE m.aluno_id = alunos.id AND d.professor_id = %s)""")
-        valores.append(professor_id)
+        condicoes.append(select(Matricula.id).join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+                         .where(Matricula.aluno_id == alunos.c.id,
+                                Disciplina.professor_id == professor_id).exists())
     if idade_minima is not None:
-        condicoes.append("idade >= %s")
-        valores.append(idade_minima)
+        condicoes.append(alunos.c.idade >= idade_minima)
     if media_minima is not None:
-        condicoes.append("media >= %s")
-        valores.append(media_minima)
+        condicoes.append(alunos.c.media >= media_minima)
     if q is not None:
-        condicoes.append("(nome ILIKE %s OR matricula ILIKE %s)")
-        valores += [f"%{q}%", f"%{q}%"]
-    return listar_paginado(f"{tabela} AS alunos", condicoes, valores, "id", pagina, tamanho)
+        condicoes.append(alunos.c.nome.ilike(f"%{q}%") | alunos.c.matricula.ilike(f"%{q}%"))
+    valores = {"aluno_ids": parametros[0], "medias": parametros[1]}
+    with sessao() as s:
+        total = s.scalar(select(func.count()).select_from(alunos).where(*condicoes), valores)
+        itens = [dict(linha) for linha in s.execute(
+            select(alunos).where(*condicoes).order_by(alunos.c.id)
+            .limit(tamanho).offset((pagina - 1) * tamanho), valores
+        ).mappings()]
+        return {"itens": itens, "total": total, "pagina": pagina, "tamanho": tamanho}
 
 
 def buscar_aluno(aluno_id, professor_id=None):
+    from sqlalchemy import text
+
     tabela, parametros = _alunos_com_media(professor_id)
-    conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute(f"SELECT * FROM {tabela} AS alunos WHERE id = %s", parametros + (aluno_id,))
-    aluno = cursor.fetchone()
-    cursor.close()
-    conexao.close()
-    return aluno
+    alunos = text(tabela[1:-1].replace("%s", "(:aluno_ids)", 1).replace("%s", "(:medias)", 1)).columns(
+        Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id,
+        turma_nome=Turma.nome.type, media=Aluno.media.type
+    ).subquery("alunos")
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            select(alunos).where(alunos.c.id == aluno_id),
+            {"aluno_ids": parametros[0], "medias": parametros[1]}
+        ).mappings().first())
 
 
 def atualizar_aluno(aluno_id, email=None, senha_hash=None, **campos):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
+    from sqlalchemy import literal
+
+    with sessao() as s:
         campos.pop("media", None)
-        cursor.execute("SELECT turma_id FROM alunos WHERE id = %s FOR UPDATE", (aluno_id,))
-        atual = cursor.fetchone()
+        atual = s.execute(
+            select(Aluno.turma_id).where(Aluno.id == aluno_id).with_for_update()
+        ).mappings().first()
         mantidas = []
         if "turma_id" in campos and campos["turma_id"] != atual["turma_id"]:
             # R2: so as disciplinas da turma antiga, no semestre ativo, podem sair.
-            cursor.execute("""
-                INSERT INTO matriculas (aluno_id, disciplina_id)
-                SELECT %s, d.id FROM disciplinas d
-                JOIN semestres s ON s.id = d.semestre_id
-                WHERE d.turma_id = %s AND s.encerrado_em IS NULL
-                ORDER BY d.id
-                ON CONFLICT DO NOTHING
-            """, (aluno_id, campos["turma_id"]))
-            cursor.execute("""
-                SELECT d.id AS disciplina_id, d.nome AS disciplina_nome,
-                    EXISTS (SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                            WHERE n.aluno_id = m.aluno_id AND a.disciplina_id = d.id)
-                    OR EXISTS (SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
-                               WHERE p.aluno_id = m.aluno_id AND a.disciplina_id = d.id) AS tem_historico
-                FROM matriculas m JOIN disciplinas d ON d.id = m.disciplina_id
-                JOIN semestres s ON s.id = d.semestre_id
-                WHERE m.aluno_id = %s AND d.turma_id = %s AND s.encerrado_em IS NULL
-                ORDER BY d.id
-            """, (aluno_id, atual["turma_id"]))
-            for disciplina in cursor.fetchall():
+            s.execute(pg_insert(Matricula).from_select(
+                ["aluno_id", "disciplina_id"],
+                select(literal(aluno_id), Disciplina.id)
+                .join(Semestre, Semestre.id == Disciplina.semestre_id)
+                .where(Disciplina.turma_id == literal(campos["turma_id"], type_=Disciplina.turma_id.type),
+                       Semestre.encerrado_em.is_(None)).order_by(Disciplina.id)
+            ).on_conflict_do_nothing())
+            notas = select(Nota.aluno_id).join(Avaliacao, Avaliacao.id == Nota.avaliacao_id).where(
+                Nota.aluno_id == Matricula.aluno_id, Avaliacao.disciplina_id == Disciplina.id
+            ).correlate(Matricula, Disciplina).exists()
+            presencas = select(Presenca.aluno_id).join(Aula, Aula.id == Presenca.aula_id).where(
+                Presenca.aluno_id == Matricula.aluno_id, Aula.disciplina_id == Disciplina.id
+            ).correlate(Matricula, Disciplina).exists()
+            disciplinas = s.execute(
+                select(Disciplina.id.label("disciplina_id"), Disciplina.nome.label("disciplina_nome"),
+                       (notas | presencas).label("tem_historico"))
+                .select_from(Matricula).join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+                .join(Semestre, Semestre.id == Disciplina.semestre_id)
+                .where(Matricula.aluno_id == aluno_id,
+                       Disciplina.turma_id == literal(atual["turma_id"], type_=Disciplina.turma_id.type),
+                       Semestre.encerrado_em.is_(None)).order_by(Disciplina.id)
+            ).mappings().all()
+            for disciplina in disciplinas:
                 if disciplina["tem_historico"]:
                     mantidas.append({"disciplina_id": disciplina["disciplina_id"],
                                      "disciplina_nome": disciplina["disciplina_nome"]})
                 else:
-                    cursor.execute("DELETE FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s",
-                                   (aluno_id, disciplina["disciplina_id"]))
+                    s.execute(delete(Matricula).where(
+                        Matricula.aluno_id == aluno_id, Matricula.disciplina_id == disciplina["disciplina_id"]
+                    ))
 
         if campos:
-            colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-            valores = list(campos.values())
-            valores.append(aluno_id)
-            cursor.execute(
-                f"""UPDATE alunos SET {colunas} WHERE id = %s
-                    RETURNING *, (SELECT nome FROM turmas WHERE id = alunos.turma_id) AS turma_nome""",
-                valores,
-            )
+            turma_nome = select(Turma.nome).where(Turma.id == Aluno.turma_id).correlate(Aluno).scalar_subquery()
+            aluno = _dict_linha(s.execute(
+                update(Aluno).where(Aluno.id == aluno_id).values(**campos)
+                .returning(*Aluno.__table__.columns, turma_nome.label("turma_nome"))
+            ).mappings().first())
         else:
-            cursor.execute("""SELECT al.*, t.nome AS turma_nome FROM alunos al
-                LEFT JOIN turmas t ON t.id = al.turma_id WHERE al.id = %s""", (aluno_id,))
-        aluno = cursor.fetchone()
+            aluno = _dict_linha(s.execute(
+                select(*Aluno.__table__.columns, Turma.nome.label("turma_nome"))
+                .outerjoin(Turma, Turma.id == Aluno.turma_id).where(Aluno.id == aluno_id)
+            ).mappings().first())
         if email is not None:
-            cursor.execute(
-                """
-                INSERT INTO usuarios (email, senha_hash, perfil, aluno_id, senha_provisoria)
-                VALUES (%s, %s, 'aluno', %s, TRUE)
-                ON CONFLICT (aluno_id) DO UPDATE
-                SET email = EXCLUDED.email, senha_hash = EXCLUDED.senha_hash, senha_provisoria = TRUE
-                WHERE usuarios.perfil = 'aluno'
-                """,
-                (email.lower(), senha_hash, aluno_id),
+            inserir = pg_insert(Usuario).values(
+                email=email.lower(), senha_hash=senha_hash, perfil="aluno",
+                aluno_id=aluno_id, senha_provisoria=True
             )
-            if cursor.rowcount == 0:
+            resultado = s.execute(inserir.on_conflict_do_update(
+                index_elements=[Usuario.aluno_id],
+                set_={"email": inserir.excluded.email, "senha_hash": inserir.excluded.senha_hash,
+                      "senha_provisoria": True}, where=Usuario.perfil == "aluno"
+            ))
+            if resultado.rowcount == 0:
                 raise ValueError("Aluno vinculado a uma conta de equipe; não é possível alterar o acesso")
         aluno["matriculas_mantidas"] = mantidas
-        conexao.commit()
-        cursor.close()
         return aluno
-    finally:
-        conexao.close()
 
 
 def historico_do_aluno(aluno_id):
-    return consultar(
-        """
-        WITH historico AS (
-            SELECT d.semestre_id FROM notas n
-            JOIN avaliacoes a ON a.id = n.avaliacao_id
-            JOIN disciplinas d ON d.id = a.disciplina_id WHERE n.aluno_id = %s
-            UNION
-            SELECT d.semestre_id FROM presencas p
-            JOIN aulas a ON a.id = p.aula_id
-            JOIN disciplinas d ON d.id = a.disciplina_id WHERE p.aluno_id = %s
-        )
-        SELECT EXISTS (SELECT 1 FROM historico) AS tem_historico,
-               EXISTS (SELECT 1 FROM historico h JOIN semestres s ON s.id = h.semestre_id
-                       WHERE s.encerrado_em IS NOT NULL) AS encerrado
-        """,
-        (aluno_id, aluno_id), um=True,
-    )
+    notas = select(Disciplina.semestre_id).select_from(Nota).join(
+        Avaliacao, Avaliacao.id == Nota.avaliacao_id
+    ).join(Disciplina, Disciplina.id == Avaliacao.disciplina_id).where(Nota.aluno_id == aluno_id)
+    presencas = select(Disciplina.semestre_id).select_from(Presenca).join(
+        Aula, Aula.id == Presenca.aula_id
+    ).join(Disciplina, Disciplina.id == Aula.disciplina_id).where(Presenca.aluno_id == aluno_id)
+    historico = notas.union(presencas).cte("historico")
+    encerrado = select(historico.c.semestre_id).join(
+        Semestre, Semestre.id == historico.c.semestre_id
+    ).where(Semestre.encerrado_em.is_not(None)).exists()
+    with sessao() as s:
+        return _dict_linha(s.execute(select(
+            select(historico.c.semestre_id).exists().label("tem_historico"), encerrado.label("encerrado")
+        )).mappings().first())
 
 
 def excluir_aluno(aluno_id):
@@ -885,39 +890,28 @@ def professor_da_disciplina(disciplina_id):
 
 
 def inserir_disciplina(nome, carga_horaria, professor_id=None, turma_id=None, sala_id=None):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT id FROM semestres WHERE encerrado_em IS NULL")
-        ativo = cursor.fetchone()
+    with sessao() as s:
+        ativo = s.execute(select(Semestre.id).where(Semestre.encerrado_em.is_(None))).mappings().first()
         if ativo is None:
             raise ValueError("Crie um semestre antes")
-        cursor.execute(
-            """
-            INSERT INTO disciplinas (nome, carga_horaria, semestre_id, professor_id, turma_id, sala_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome,
-                      (SELECT nome FROM turmas WHERE id = disciplinas.turma_id) AS turma_nome,
-                      (SELECT nome FROM salas WHERE id = disciplinas.sala_id) AS sala_nome
-            """,
-            (nome, carga_horaria, ativo["id"], professor_id, turma_id, sala_id),
-        )
-        disciplina = cursor.fetchone()
+        professor_nome = select(Usuario.nome).where(Usuario.id == Disciplina.professor_id).correlate(Disciplina).scalar_subquery()
+        turma_nome = select(Turma.nome).where(Turma.id == Disciplina.turma_id).correlate(Disciplina).scalar_subquery()
+        sala_nome = select(Sala.nome).where(Sala.id == Disciplina.sala_id).correlate(Disciplina).scalar_subquery()
+        disciplina = _dict_linha(s.execute(
+            insert(Disciplina).values(nome=nome, carga_horaria=carga_horaria, semestre_id=ativo["id"],
+                                      professor_id=professor_id, turma_id=turma_id, sala_id=sala_id)
+            .returning(*Disciplina.__table__.columns, professor_nome.label("professor_nome"),
+                       turma_nome.label("turma_nome"), sala_nome.label("sala_nome"))
+        ).mappings().first())
         # R3: a disciplina e as matriculas dos alunos da turma nascem juntas.
         if turma_id is not None:
-            cursor.execute("""
-                INSERT INTO matriculas (aluno_id, disciplina_id)
-                SELECT al.id, d.id FROM alunos al JOIN disciplinas d ON d.turma_id = al.turma_id
-                JOIN semestres s ON s.id = d.semestre_id
-                WHERE d.id = %s AND s.encerrado_em IS NULL
-                ORDER BY al.id
-                ON CONFLICT DO NOTHING
-            """, (disciplina["id"],))
-        conexao.commit()
-        cursor.close()
+            s.execute(pg_insert(Matricula).from_select(
+                ["aluno_id", "disciplina_id"],
+                select(Aluno.id, Disciplina.id).join(Disciplina, Disciplina.turma_id == Aluno.turma_id)
+                .join(Semestre, Semestre.id == Disciplina.semestre_id)
+                .where(Disciplina.id == disciplina["id"], Semestre.encerrado_em.is_(None)).order_by(Aluno.id)
+            ).on_conflict_do_nothing())
         return disciplina
-    finally:
-        conexao.close()
 
 
 def listar_disciplinas(q=None, pagina=1, tamanho=10, professor_id=None, aluno_id=None):
@@ -952,56 +946,52 @@ def buscar_disciplina(disciplina_id):
 
 
 def atualizar_disciplina(disciplina_id, **campos):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT turma_id FROM disciplinas WHERE id = %s FOR UPDATE", (disciplina_id,))
-        atual = cursor.fetchone()
-        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-        cursor.execute(
-            f"""UPDATE disciplinas SET {colunas} WHERE id = %s
-                RETURNING *, (SELECT nome FROM usuarios WHERE id = disciplinas.professor_id) AS professor_nome,
-                          (SELECT nome FROM turmas WHERE id = disciplinas.turma_id) AS turma_nome,
-                          (SELECT nome FROM salas WHERE id = disciplinas.sala_id) AS sala_nome""",
-            tuple(campos.values()) + (disciplina_id,),
-        )
-        disciplina = cursor.fetchone()
+    from sqlalchemy import literal
+
+    with sessao() as s:
+        atual = s.execute(
+            select(Disciplina.turma_id).where(Disciplina.id == disciplina_id).with_for_update()
+        ).mappings().first()
+        professor_nome = select(Usuario.nome).where(Usuario.id == Disciplina.professor_id).correlate(Disciplina).scalar_subquery()
+        turma_nome = select(Turma.nome).where(Turma.id == Disciplina.turma_id).correlate(Disciplina).scalar_subquery()
+        sala_nome = select(Sala.nome).where(Sala.id == Disciplina.sala_id).correlate(Disciplina).scalar_subquery()
+        disciplina = _dict_linha(s.execute(
+            update(Disciplina).where(Disciplina.id == disciplina_id).values(**campos)
+            .returning(*Disciplina.__table__.columns, professor_nome.label("professor_nome"),
+                       turma_nome.label("turma_nome"), sala_nome.label("sala_nome"))
+        ).mappings().first())
         if campos.get("turma_id") is not None and campos["turma_id"] != atual["turma_id"]:
             # R4: limpar a turma nao altera matriculas; trocar so afeta o semestre ativo.
-            cursor.execute("""
-                INSERT INTO matriculas (aluno_id, disciplina_id)
-                SELECT al.id, d.id FROM alunos al JOIN disciplinas d ON d.turma_id = al.turma_id
-                JOIN semestres s ON s.id = d.semestre_id
-                WHERE d.id = %s AND s.encerrado_em IS NULL
-                ORDER BY al.id
-                ON CONFLICT DO NOTHING
-            """, (disciplina_id,))
-            cursor.execute("""
-                DELETE FROM matriculas m USING alunos al, disciplinas d, semestres s
-                WHERE m.aluno_id = al.id AND m.disciplina_id = d.id AND s.id = d.semestre_id
-                  AND d.id = %s AND al.turma_id = %s AND s.encerrado_em IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                                  WHERE n.aluno_id = al.id AND a.disciplina_id = d.id)
-                  AND NOT EXISTS (SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
-                                  WHERE p.aluno_id = al.id AND a.disciplina_id = d.id)
-            """, (disciplina_id, atual["turma_id"]))
-        conexao.commit()
-        cursor.close()
+            s.execute(pg_insert(Matricula).from_select(
+                ["aluno_id", "disciplina_id"],
+                select(Aluno.id, Disciplina.id).join(Disciplina, Disciplina.turma_id == Aluno.turma_id)
+                .join(Semestre, Semestre.id == Disciplina.semestre_id)
+                .where(Disciplina.id == disciplina_id, Semestre.encerrado_em.is_(None)).order_by(Aluno.id)
+            ).on_conflict_do_nothing())
+            notas = select(Nota.aluno_id).join(Avaliacao, Avaliacao.id == Nota.avaliacao_id).where(
+                Nota.aluno_id == Aluno.id, Avaliacao.disciplina_id == Disciplina.id
+            ).correlate(Aluno, Disciplina).exists()
+            presencas = select(Presenca.aluno_id).join(Aula, Aula.id == Presenca.aula_id).where(
+                Presenca.aluno_id == Aluno.id, Aula.disciplina_id == Disciplina.id
+            ).correlate(Aluno, Disciplina).exists()
+            s.execute(delete(Matricula).where(
+                Matricula.aluno_id == Aluno.id, Matricula.disciplina_id == Disciplina.id,
+                Semestre.id == Disciplina.semestre_id, Disciplina.id == disciplina_id,
+                Aluno.turma_id == literal(atual["turma_id"], type_=Aluno.turma_id.type),
+                Semestre.encerrado_em.is_(None), ~notas, ~presencas
+            ).execution_options(synchronize_session=False))
         return disciplina
-    finally:
-        conexao.close()
 
 
 def disciplina_tem_historico(disciplina_id):
-    return consultar(
-        """
-        SELECT EXISTS (SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                       WHERE a.disciplina_id = %s)
-            OR EXISTS (SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
-                       WHERE a.disciplina_id = %s) AS tem_historico
-        """,
-        (disciplina_id, disciplina_id), um=True,
-    )["tem_historico"]
+    notas = select(Nota.aluno_id).join(Avaliacao, Avaliacao.id == Nota.avaliacao_id).where(
+        Avaliacao.disciplina_id == disciplina_id
+    ).exists()
+    presencas = select(Presenca.aluno_id).join(Aula, Aula.id == Presenca.aula_id).where(
+        Aula.disciplina_id == disciplina_id
+    ).exists()
+    with sessao() as s:
+        return s.scalar(select((notas | presencas).label("tem_historico")))
 
 
 def excluir_disciplina(disciplina_id):
@@ -1065,93 +1055,66 @@ def sala_existe(sala_id):
 # --------------------------------------------------------------------------
 
 def matricular(aluno_id, disciplina_id):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            """
-            INSERT INTO matriculas (aluno_id, disciplina_id)
-            VALUES (%s, %s)
-            ON CONFLICT DO NOTHING
-            """,
-            (aluno_id, disciplina_id),
-        )
-        conexao.commit()
-        cursor.close()
-    finally:
-        conexao.close()
+    with sessao() as s:
+        s.execute(pg_insert(Matricula).values(
+            aluno_id=aluno_id, disciplina_id=disciplina_id
+        ).on_conflict_do_nothing())
 
 
 def desmatricular(aluno_id, disciplina_id):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            "SELECT id FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s",
-            (aluno_id, disciplina_id),
-        )
-        if cursor.fetchone() is None:
+    from sqlalchemy import literal
+
+    with sessao() as s:
+        if s.scalar(select(Matricula.id).where(
+            Matricula.aluno_id == literal(aluno_id, type_=Matricula.aluno_id.type),
+            Matricula.disciplina_id == literal(disciplina_id, type_=Matricula.disciplina_id.type)
+        )) is None:
             return False
-        cursor.execute(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM notas n JOIN avaliacoes a ON a.id = n.avaliacao_id
-                WHERE n.aluno_id = %s AND a.disciplina_id = %s
-            ) OR EXISTS (
-                SELECT 1 FROM presencas p JOIN aulas a ON a.id = p.aula_id
-                WHERE p.aluno_id = %s AND a.disciplina_id = %s
-            ) AS tem_historico
-            """,
-            (aluno_id, disciplina_id, aluno_id, disciplina_id),
-        )
-        if cursor.fetchone()["tem_historico"]:
+        notas = select(Nota.aluno_id).join(Avaliacao, Avaliacao.id == Nota.avaliacao_id).where(
+            Nota.aluno_id == aluno_id, Avaliacao.disciplina_id == disciplina_id
+        ).exists()
+        presencas = select(Presenca.aluno_id).join(Aula, Aula.id == Presenca.aula_id).where(
+            Presenca.aluno_id == aluno_id, Aula.disciplina_id == disciplina_id
+        ).exists()
+        if s.scalar(select(notas | presencas)):
             raise ValueError("aluno já tem notas ou frequência")
-        cursor.execute(
-            "DELETE FROM matriculas WHERE aluno_id = %s AND disciplina_id = %s",
-            (aluno_id, disciplina_id),
-        )
-        excluido = cursor.rowcount > 0
-        conexao.commit()
-        return excluido
-    finally:
-        conexao.close()
+        return s.execute(delete(Matricula).where(
+            Matricula.aluno_id == literal(aluno_id, type_=Matricula.aluno_id.type),
+            Matricula.disciplina_id == literal(disciplina_id, type_=Matricula.disciplina_id.type)
+        )).rowcount > 0
 
 
 def alunos_da_disciplina(disciplina_id, professor_id=None):
+    from sqlalchemy import literal, text
+
     tabela, parametros = _alunos_com_media(professor_id)
-    return consultar(
-        f"""
-        SELECT alunos.* FROM {tabela} AS alunos
-        JOIN matriculas ON matriculas.aluno_id = alunos.id
-        WHERE matriculas.disciplina_id = %s
-        ORDER BY alunos.id
-        """,
-        parametros + (disciplina_id,),
-    )
+    alunos = text(tabela[1:-1].replace("%s", "(:aluno_ids)", 1).replace("%s", "(:medias)", 1)).columns(
+        Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id,
+        turma_nome=Turma.nome.type, media=Aluno.media.type
+    ).subquery("alunos")
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            select(alunos).join(Matricula, Matricula.aluno_id == alunos.c.id)
+            .where(Matricula.disciplina_id == literal(disciplina_id, type_=Matricula.disciplina_id.type))
+            .order_by(alunos.c.id),
+            {"aluno_ids": parametros[0], "medias": parametros[1]}
+        ).mappings()]
 
 
 def disciplinas_do_aluno(aluno_id, professor_id=None):
-    conexao = conectar()
-    cursor = conexao.cursor()
-    cursor.execute(
-        """
-        SELECT disciplinas.*, usuarios.nome AS professor_nome,
-               turmas.nome AS turma_nome, salas.nome AS sala_nome
-        FROM disciplinas
-        LEFT JOIN usuarios ON usuarios.id = disciplinas.professor_id
-        LEFT JOIN turmas ON turmas.id = disciplinas.turma_id
-        LEFT JOIN salas ON salas.id = disciplinas.sala_id
-        JOIN matriculas ON matriculas.disciplina_id = disciplinas.id
-        WHERE matriculas.aluno_id = %s
-          AND (%s IS NULL OR disciplinas.professor_id = %s)
-        ORDER BY disciplinas.id
-        """,
-        (aluno_id, professor_id, professor_id),
-    )
-    disciplinas = cursor.fetchall()
-    cursor.close()
-    conexao.close()
-    return disciplinas
+    from sqlalchemy import literal
+
+    consulta = select(*Disciplina.__table__.columns, Usuario.nome.label("professor_nome"),
+                      Turma.nome.label("turma_nome"), Sala.nome.label("sala_nome"))
+    consulta = consulta.outerjoin(Usuario, Usuario.id == Disciplina.professor_id).outerjoin(
+        Turma, Turma.id == Disciplina.turma_id
+    ).outerjoin(Sala, Sala.id == Disciplina.sala_id).join(
+        Matricula, Matricula.disciplina_id == Disciplina.id
+    ).where(Matricula.aluno_id == literal(aluno_id, type_=Matricula.aluno_id.type))
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(consulta.order_by(Disciplina.id)).mappings()]
 
 
 # --------------------------------------------------------------------------
@@ -1186,31 +1149,40 @@ def emails_dos_alunos(aluno_ids):
 
 
 def listar_professores():
-    professores = consultar("SELECT id, nome, email FROM usuarios WHERE perfil = 'professor' ORDER BY id")
+    with sessao() as s:
+        professores = [dict(linha) for linha in s.execute(
+            select(Usuario.id, Usuario.nome, Usuario.email)
+            .where(Usuario.perfil == "professor").order_by(Usuario.id)
+        ).mappings()]
     ocupacoes = ocupacoes_dos_professores([p["id"] for p in professores])
-    for professor in professores:
-        professor["ocupacoes"] = ocupacoes[professor["id"]]
-        professor["disciplinas"] = consultar(
-            "SELECT id, nome FROM disciplinas WHERE professor_id = %s ORDER BY id", (professor["id"],),
-        )
+    with sessao() as s:
+        for professor in professores:
+            professor["ocupacoes"] = ocupacoes[professor["id"]]
+            professor["disciplinas"] = [dict(linha) for linha in s.execute(
+                select(Disciplina.id, Disciplina.nome)
+                .where(Disciplina.professor_id == professor["id"]).order_by(Disciplina.id)
+            ).mappings()]
     return professores
 
 
 def ocupacoes_dos_professores(professor_ids):
+    from models import ProfessorOcupacao
+
     professor_ids = list(professor_ids)
     ocupacoes = {professor_id: [] for professor_id in professor_ids}
-    linhas = consultar(
-        """
-        SELECT professor_id, dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(hora_fim, 'HH24:MI') AS hora_fim, motivo
-        FROM professor_ocupacoes WHERE professor_id = ANY(%s)
-        ORDER BY professor_id, dia_semana, hora_inicio
-        """,
-        (professor_ids,),
-    )
-    for linha in linhas:
-        professor_id = linha.pop("professor_id")
-        ocupacoes[professor_id].append(linha)
+    hora_inicio = func.to_char(ProfessorOcupacao.hora_inicio, "HH24:MI").label("hora_inicio")
+    with sessao() as s:
+        linhas = s.execute(
+            select(ProfessorOcupacao.professor_id, ProfessorOcupacao.dia_semana, hora_inicio,
+                   func.to_char(ProfessorOcupacao.hora_fim, "HH24:MI").label("hora_fim"),
+                   ProfessorOcupacao.motivo)
+            .where(ProfessorOcupacao.professor_id.in_(professor_ids))
+            .order_by(ProfessorOcupacao.professor_id, ProfessorOcupacao.dia_semana, hora_inicio)
+        ).mappings()
+        for linha in linhas:
+            linha = dict(linha)
+            professor_id = linha.pop("professor_id")
+            ocupacoes[professor_id].append(linha)
     return ocupacoes
 
 
@@ -1219,29 +1191,23 @@ def listar_ocupacoes(professor_id):
 
 
 def salvar_ocupacoes(professor_id, itens):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("DELETE FROM professor_ocupacoes WHERE professor_id = %s", (professor_id,))
+    from models import ProfessorOcupacao
+
+    with sessao() as s:
+        s.execute(delete(ProfessorOcupacao).where(ProfessorOcupacao.professor_id == professor_id))
         for item in itens:
-            cursor.execute(
-                """INSERT INTO professor_ocupacoes (professor_id, dia_semana, hora_inicio, hora_fim, motivo)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                (professor_id, item["dia_semana"], item["hora_inicio"], item["hora_fim"], item.get("motivo", "")),
-            )
-        cursor.execute(
-            """
-            SELECT dia_semana, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-                   to_char(hora_fim, 'HH24:MI') AS hora_fim, motivo
-            FROM professor_ocupacoes WHERE professor_id = %s ORDER BY dia_semana, hora_inicio
-            """,
-            (professor_id,),
-        )
-        ocupacoes = cursor.fetchall()
-        conexao.commit()
-        return ocupacoes
-    finally:
-        conexao.close()
+            s.execute(insert(ProfessorOcupacao).values(
+                professor_id=professor_id, dia_semana=item["dia_semana"],
+                hora_inicio=item["hora_inicio"], hora_fim=item["hora_fim"], motivo=item.get("motivo", "")
+            ))
+        hora_inicio = func.to_char(ProfessorOcupacao.hora_inicio, "HH24:MI").label("hora_inicio")
+        return [dict(linha) for linha in s.execute(
+            select(ProfessorOcupacao.dia_semana, hora_inicio,
+                   func.to_char(ProfessorOcupacao.hora_fim, "HH24:MI").label("hora_fim"),
+                   ProfessorOcupacao.motivo)
+            .where(ProfessorOcupacao.professor_id == professor_id)
+            .order_by(ProfessorOcupacao.dia_semana, hora_inicio)
+        ).mappings()]
 
 
 def redefinir_senha_professor(professor_id, senha_hash):
