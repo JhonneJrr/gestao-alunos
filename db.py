@@ -1005,19 +1005,12 @@ def disciplina_tem_historico(disciplina_id):
 
 
 def excluir_disciplina(disciplina_id):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT aluno_id FROM matriculas WHERE disciplina_id = %s", (disciplina_id,))
-        alunos = [linha["aluno_id"] for linha in cursor.fetchall()]
-        cursor.execute("DELETE FROM disciplinas WHERE id = %s", (disciplina_id,))
-        excluido = cursor.rowcount > 0
+    with sessao() as s:
+        alunos = list(s.scalars(select(Matricula.aluno_id).where(Matricula.disciplina_id == disciplina_id)))
+        excluido = s.execute(delete(Disciplina).where(Disciplina.id == disciplina_id)).rowcount > 0
         for aluno_id in alunos:
-            _recalcular_media(cursor, aluno_id)
-        conexao.commit()
+            _recalcular_media(s, aluno_id)
         return excluido
-    finally:
-        conexao.close()
 
 
 # --------------------------------------------------------------------------
@@ -1271,17 +1264,34 @@ def trocar_senha(usuario_id, senha_hash):
 # --------------------------------------------------------------------------
 
 def buscar_regra_avaliacao(cursor=None):
+    from models import RegraAvaliacao
+
     if cursor is None:
-        linha = consultar("SELECT dados FROM regra_avaliacao WHERE id = 1", um=True)
-    else:
-        cursor.execute("SELECT dados FROM regra_avaliacao WHERE id = 1")
-        linha = cursor.fetchone()
+        with sessao() as s:
+            return buscar_regra_avaliacao(cursor=s)
+    if not isinstance(cursor, Session):
+        from sqlalchemy.engine import Connection
+
+        # Empresta a conexão: só o chamador confirma, desfaz ou fecha a transação.
+        conexao = Connection(_obter_engine(), connection=cursor.connection)
+        conexao.begin()
+        with Session(bind=conexao, join_transaction_mode="rollback_only") as s:
+            try:
+                return buscar_regra_avaliacao(cursor=s)
+            except IntegrityError as erro:
+                raise erro.orig from None
+    linha = cursor.execute(select(RegraAvaliacao.dados).where(RegraAvaliacao.id == 1)).mappings().first()
     if linha is not None:
         return linha["dados"]
-    semestre = semestre_ativo()
+    semestre = _dict_linha(cursor.execute(
+        select(*Semestre.__table__.columns).where(Semestre.encerrado_em.is_(None))
+    ).mappings().first())
     if semestre is None:
-        semestres = listar_semestres()
-        semestre = semestres[0] if semestres else {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
+        semestre = _dict_linha(cursor.execute(
+            select(*Semestre.__table__.columns).order_by(Semestre.id.desc())
+        ).mappings().first())
+        if semestre is None:
+            semestre = {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
     meio = semestre["inicio"] + (semestre["fim"] - semestre["inicio"]) // 2
     return {
         "tipo": "Semestre",
@@ -1298,11 +1308,22 @@ def buscar_regra_avaliacao(cursor=None):
 
 
 def _sincronizar_avaliacoes(cursor, disciplina_id, regra):
-    cursor.execute("""
-        SELECT d.id FROM disciplinas d JOIN semestres s ON s.id = d.semestre_id
-        WHERE d.id = %s AND s.encerrado_em IS NULL FOR UPDATE OF d
-    """, (disciplina_id,))
-    if cursor.fetchone() is None:
+    if not isinstance(cursor, Session):
+        from sqlalchemy.engine import Connection
+
+        # A Session emprestada não confirma nem fecha a transação externa.
+        conexao = Connection(_obter_engine(), connection=cursor.connection)
+        conexao.begin()
+        with Session(bind=conexao, join_transaction_mode="rollback_only") as s:
+            try:
+                return _sincronizar_avaliacoes(s, disciplina_id, regra)
+            except IntegrityError as erro:
+                raise erro.orig from None
+    if cursor.scalar(
+        select(Disciplina.id).join(Semestre, Semestre.id == Disciplina.semestre_id)
+        .where(Disciplina.id == disciplina_id, Semestre.encerrado_em.is_(None))
+        .with_for_update(of=Disciplina)
+    ) is None:
         return
     desejadas = {}
     for periodo in regra["periodos"]:
@@ -1314,51 +1335,52 @@ def _sincronizar_avaliacoes(cursor, disciplina_id, regra):
             desejadas[(periodo["id"], "recuperacao", None)] = (f"Recuperação · {periodo['nome']}", 0)
     if regra["final"]["ativo"]:
         desejadas[("final", "final", None)] = ("Prova final", 0)
-    cursor.execute("SELECT * FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,))
-    existentes = cursor.fetchall()
+    existentes = cursor.execute(
+        select(*Avaliacao.__table__.columns).where(Avaliacao.disciplina_id == disciplina_id)
+    ).mappings().all()
     periodos = {p["id"] for p in regra["periodos"]}
     for avaliacao in existentes:
         chave = (avaliacao["periodo_id"], avaliacao["tipo"], avaliacao["item_id"])
         if chave in desejadas:
             nome, peso = desejadas.pop(chave)
-            cursor.execute("UPDATE avaliacoes SET nome = %s, peso = %s WHERE id = %s", (nome, peso, avaliacao["id"]))
+            cursor.execute(update(Avaliacao).where(Avaliacao.id == avaliacao["id"]).values(nome=nome, peso=peso))
         elif avaliacao["tipo"] != "extra" or (avaliacao["periodo_id"] is not None and avaliacao["periodo_id"] not in periodos):
-            cursor.execute("DELETE FROM avaliacoes WHERE id = %s AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id = %s)", (avaliacao["id"], avaliacao["id"]))
-    cursor.execute("""
-        UPDATE avaliacoes SET publicada = true
-        WHERE disciplina_id = %s AND tipo IN ('recuperacao', 'final') AND NOT publicada
-    """, (disciplina_id,))
+            tem_notas = select(Nota.avaliacao_id).where(Nota.avaliacao_id == avaliacao["id"]).exists()
+            cursor.execute(delete(Avaliacao).where(Avaliacao.id == avaliacao["id"], ~tem_notas))
+    cursor.execute(update(Avaliacao).where(
+        Avaliacao.disciplina_id == disciplina_id, Avaliacao.tipo.in_(("recuperacao", "final")),
+        ~Avaliacao.publicada,
+    ).values(publicada=True))
     for (periodo_id, tipo, item_id), (nome, peso) in desejadas.items():
-        cursor.execute("""
-            INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, tipo, item_id, publicada)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """, (disciplina_id, nome, peso, periodo_id, tipo, item_id, tipo in ("recuperacao", "final")))
+        cursor.execute(insert(Avaliacao).values(
+            disciplina_id=disciplina_id, nome=nome, peso=peso, periodo_id=periodo_id,
+            tipo=tipo, item_id=item_id, publicada=tipo in ("recuperacao", "final"),
+        ))
 
 
 def sincronizar_avaliacoes(disciplina_id):
     regra = buscar_regra_avaliacao()
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        _sincronizar_avaliacoes(cursor, disciplina_id, regra)
-        conexao.commit()
-    finally:
-        conexao.close()
+    with sessao() as s:
+        _sincronizar_avaliacoes(s, disciplina_id, regra)
 
 
 def gravar_regra_avaliacao(dados):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT id FROM disciplinas d WHERE EXISTS (SELECT 1 FROM semestres s WHERE s.id = d.semestre_id AND s.encerrado_em IS NULL) ORDER BY id FOR UPDATE")
-        disciplinas = cursor.fetchall()
-        cursor.execute("""
-            SELECT a.periodo_id, a.tipo, a.item_id FROM avaliacoes a
-            JOIN disciplinas d ON d.id = a.disciplina_id
-            JOIN semestres s ON s.id = d.semestre_id
-            WHERE s.encerrado_em IS NULL AND EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
-        """)
-        com_notas = cursor.fetchall()
+    from models import RegraAvaliacao
+
+    with sessao() as s:
+        semestre_aberto = select(Semestre.id).where(
+            Semestre.id == Disciplina.semestre_id, Semestre.encerrado_em.is_(None)
+        ).exists()
+        disciplinas = list(s.scalars(
+            select(Disciplina.id).where(semestre_aberto).order_by(Disciplina.id).with_for_update()
+        ))
+        tem_notas = select(Nota.avaliacao_id).where(Nota.avaliacao_id == Avaliacao.id).exists()
+        com_notas = s.execute(
+            select(Avaliacao.periodo_id, Avaliacao.tipo, Avaliacao.item_id)
+            .join(Disciplina, Disciplina.id == Avaliacao.disciplina_id)
+            .join(Semestre, Semestre.id == Disciplina.semestre_id)
+            .where(Semestre.encerrado_em.is_(None), tem_notas)
+        ).mappings().all()
         periodos = {p["id"] for p in dados["periodos"]}
         itens = {i["id"] for i in dados["itens"]}
         if any(a["periodo_id"] is not None and a["periodo_id"] != "final" and a["periodo_id"] not in periodos for a in com_notas):
@@ -1367,77 +1389,71 @@ def gravar_regra_avaliacao(dados):
             raise ValueError("Item já tem notas: não dá para remover.")
         if not dados["final"]["ativo"] and any(a["tipo"] == "final" for a in com_notas):
             raise ValueError("Prova final já tem notas: não dá para desligar.")
-        cursor.execute("""
-            INSERT INTO regra_avaliacao (id, dados) VALUES (1, %s)
-            ON CONFLICT (id) DO UPDATE SET dados = EXCLUDED.dados
-        """, (Json(dados),))
-        for disciplina in disciplinas:
-            _sincronizar_avaliacoes(cursor, disciplina["id"], dados)
-        conexao.commit()
+        s.execute(pg_insert(RegraAvaliacao).values(id=1, dados=dados)
+                  .on_conflict_do_update(index_elements=[RegraAvaliacao.id], set_={"dados": dados}))
+        for disciplina_id in disciplinas:
+            _sincronizar_avaliacoes(s, disciplina_id, dados)
         return dados
-    finally:
-        conexao.close()
 
 
 def criar_avaliacao_extra(disciplina_id, nome, periodo_id):
     regra = buscar_regra_avaliacao()
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        _sincronizar_avaliacoes(cursor, disciplina_id, regra)
+    with sessao() as s:
+        _sincronizar_avaliacoes(s, disciplina_id, regra)
         if not regra["extras"]["permitido"]:
             raise ValueError("Atividades extras desligadas.")
         periodo = next(p for p in regra["periodos"] if p["id"] == periodo_id)
         if periodo["fechado"]:
             raise ValueError("Período fechado pela escola: notas travadas.")
-        cursor.execute("SELECT 1 FROM avaliacoes WHERE disciplina_id = %s AND periodo_id = %s AND LOWER(nome) = LOWER(%s)", (disciplina_id, periodo_id, nome))
-        if cursor.fetchone() is not None:
+        if s.scalar(select(Avaliacao.id).where(
+            Avaliacao.disciplina_id == disciplina_id, Avaliacao.periodo_id == periodo_id,
+            func.lower(Avaliacao.nome) == func.lower(nome),
+        )) is not None:
             raise ValueError("Já existe uma avaliação com esse nome neste período.")
-        cursor.execute("SELECT COUNT(*) AS n FROM avaliacoes WHERE disciplina_id = %s AND periodo_id = %s AND tipo = 'extra'", (disciplina_id, periodo_id))
-        if cursor.fetchone()["n"] >= regra["extras"]["max"]:
+        quantidade = s.scalar(select(func.count()).select_from(Avaliacao).where(
+            Avaliacao.disciplina_id == disciplina_id, Avaliacao.periodo_id == periodo_id,
+            Avaliacao.tipo == "extra",
+        ))
+        if quantidade >= regra["extras"]["max"]:
             raise ValueError(f"Limite de {regra['extras']['max']} atividades extras por período atingido.")
-        cursor.execute("""
-            INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, tipo)
-            VALUES (%s, %s, %s, %s, 'extra') RETURNING *
-        """, (disciplina_id, nome, regra["extras"]["peso"], periodo_id))
-        avaliacao = cursor.fetchone()
-        conexao.commit()
-        return avaliacao
-    finally:
-        conexao.close()
+        return _dict_linha(s.execute(
+            insert(Avaliacao).values(disciplina_id=disciplina_id, nome=nome,
+                                    peso=regra["extras"]["peso"], periodo_id=periodo_id, tipo="extra")
+            .returning(*Avaliacao.__table__.columns)
+        ).mappings().first())
 
 
 def atualizar_avaliacao_extra(avaliacao_id, **campos):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT d.id FROM disciplinas d JOIN avaliacoes a ON a.disciplina_id = d.id WHERE a.id = %s FOR UPDATE OF d", (avaliacao_id,))
-        cursor.execute("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,))
-        avaliacao = cursor.fetchone()
+    with sessao() as s:
+        s.execute(select(Disciplina.id).join(Avaliacao, Avaliacao.disciplina_id == Disciplina.id)
+                  .where(Avaliacao.id == avaliacao_id).with_for_update(of=Disciplina)).all()
+        avaliacao = s.execute(
+            select(*Avaliacao.__table__.columns).where(Avaliacao.id == avaliacao_id)
+        ).mappings().first()
         if "nome" in campos:
             if avaliacao["tipo"] != "extra":
                 raise ValueError("Só dá para alterar o nome de atividade extra.")
-            cursor.execute("""
-                SELECT 1 FROM avaliacoes WHERE disciplina_id = %s AND periodo_id IS NOT DISTINCT FROM %s
-                AND id <> %s AND LOWER(nome) = LOWER(%s)
-            """, (avaliacao["disciplina_id"], avaliacao["periodo_id"], avaliacao_id, campos["nome"]))
-            if cursor.fetchone() is not None:
+            if s.scalar(select(Avaliacao.id).where(
+                Avaliacao.disciplina_id == avaliacao["disciplina_id"],
+                Avaliacao.periodo_id.is_not_distinct_from(avaliacao["periodo_id"]),
+                Avaliacao.id != avaliacao_id, func.lower(Avaliacao.nome) == func.lower(campos["nome"]),
+            )) is not None:
                 raise ValueError("Já existe uma avaliação com esse nome neste período.")
-        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-        cursor.execute(f"UPDATE avaliacoes SET {colunas} WHERE id = %s RETURNING *", tuple(campos.values()) + (avaliacao_id,))
-        avaliacao = cursor.fetchone()
-        conexao.commit()
-        return avaliacao
-    finally:
-        conexao.close()
+        return _dict_linha(s.execute(
+            update(Avaliacao).where(Avaliacao.id == avaliacao_id).values(**campos)
+            .returning(*Avaliacao.__table__.columns)
+        ).mappings().first())
 
 
 def publicar_avaliacoes(disciplina_id, periodo_id=None):
-    return executar("""
-        UPDATE avaliacoes a SET publicada = true
-        WHERE disciplina_id = %s AND NOT publicada AND (%s IS NULL OR periodo_id = %s)
-        AND EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
-    """, (disciplina_id, periodo_id, periodo_id))
+    with sessao() as s:
+        tem_notas = select(Nota.avaliacao_id).where(Nota.avaliacao_id == Avaliacao.id).exists()
+        consulta = update(Avaliacao).where(
+            Avaliacao.disciplina_id == disciplina_id, ~Avaliacao.publicada, tem_notas,
+        )
+        if periodo_id is not None:
+            consulta = consulta.where(Avaliacao.periodo_id == periodo_id)
+        return s.execute(consulta.values(publicada=True)).rowcount
 
 
 def inserir_conselho(aluno_id, disciplina_id):
@@ -1452,12 +1468,17 @@ def excluir_conselho(aluno_id, disciplina_id):
 
 
 def listar_conselho(aluno_id=None, professor_id=None):
-    return consultar("""
-        SELECT c.aluno_id, c.disciplina_id FROM conselho c
-        JOIN disciplinas d ON d.id = c.disciplina_id
-        WHERE (%s IS NULL OR c.aluno_id = %s) AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY c.aluno_id, c.disciplina_id
-    """, (aluno_id, aluno_id, professor_id, professor_id))
+    with sessao() as s:
+        consulta = select(Conselho.aluno_id, Conselho.disciplina_id).join(
+            Disciplina, Disciplina.id == Conselho.disciplina_id
+        )
+        if aluno_id is not None:
+            consulta = consulta.where(Conselho.aluno_id == aluno_id)
+        if professor_id is not None:
+            consulta = consulta.where(Disciplina.professor_id == professor_id)
+        return [_dict_linha(linha) for linha in s.execute(
+            consulta.order_by(Conselho.aluno_id, Conselho.disciplina_id)
+        ).mappings()]
 
 
 def inserir_avaliacao(disciplina_id, nome, peso, periodo_id=None, publicada=False):
@@ -1470,58 +1491,44 @@ def inserir_avaliacao(disciplina_id, nome, peso, periodo_id=None, publicada=Fals
 
 
 def inserir_avaliacao_se_couber(disciplina_id, nome, peso):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT id FROM disciplinas WHERE id=%s FOR UPDATE", (disciplina_id,))
-        if cursor.fetchone() is None:
+    with sessao() as s:
+        if s.scalar(select(Disciplina.id).where(Disciplina.id == disciplina_id).with_for_update()) is None:
             return None
-        cursor.execute("SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,))
-        soma = int(cursor.fetchone()["soma"])
+        soma = int(s.scalar(select(func.coalesce(func.sum(Avaliacao.peso), 0))
+                            .where(Avaliacao.disciplina_id == disciplina_id)))
         if soma + peso > 100:
             return {"soma": soma}
-        cursor.execute(
-            "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING *",
-            (disciplina_id, nome, peso),
-        )
-        avaliacao = cursor.fetchone()
-        conexao.commit()
+        avaliacao = _dict_linha(s.execute(
+            insert(Avaliacao).values(disciplina_id=disciplina_id, nome=nome, peso=peso)
+            .returning(*Avaliacao.__table__.columns)
+        ).mappings().first())
         return {"avaliacao": avaliacao}
-    finally:
-        conexao.close()
 
 
 def atualizar_avaliacao_se_couber(avaliacao_id, disciplina_id, **campos):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
+    with sessao() as s:
         # O mesmo bloqueio do POST serializa as alterações de peso da disciplina.
-        cursor.execute("SELECT id FROM disciplinas WHERE id = %s FOR UPDATE", (disciplina_id,))
-        if cursor.fetchone() is None:
+        if s.scalar(select(Disciplina.id).where(Disciplina.id == disciplina_id).with_for_update()) is None:
             return None
-        cursor.execute("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,))
-        atual = cursor.fetchone()
+        atual = s.execute(
+            select(*Avaliacao.__table__.columns).where(Avaliacao.id == avaliacao_id)
+        ).mappings().first()
         if atual is None:
             return None
-        cursor.execute(
-            "SELECT COALESCE(SUM(peso), 0) AS soma FROM avaliacoes WHERE disciplina_id = %s AND id <> %s",
-            (disciplina_id, avaliacao_id),
-        )
-        soma = int(cursor.fetchone()["soma"])
+        soma = int(s.scalar(select(func.coalesce(func.sum(Avaliacao.peso), 0)).where(
+            Avaliacao.disciplina_id == disciplina_id, Avaliacao.id != avaliacao_id,
+        )))
         if soma + campos.get("peso", atual["peso"]) > 100:
             return {"soma": soma}
-        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-        cursor.execute(f"UPDATE avaliacoes SET {colunas} WHERE id = %s RETURNING *",
-                       tuple(campos.values()) + (avaliacao_id,))
-        avaliacao = cursor.fetchone()
+        avaliacao = _dict_linha(s.execute(
+            update(Avaliacao).where(Avaliacao.id == avaliacao_id).values(**campos)
+            .returning(*Avaliacao.__table__.columns)
+        ).mappings().first())
         if "peso" in campos:
-            cursor.execute("SELECT aluno_id FROM notas WHERE avaliacao_id = %s", (avaliacao_id,))
-            for nota in cursor.fetchall():
-                _recalcular_media(cursor, nota["aluno_id"])
-        conexao.commit()
+            alunos = list(s.scalars(select(Nota.aluno_id).where(Nota.avaliacao_id == avaliacao_id)))
+            for aluno_id in alunos:
+                _recalcular_media(s, aluno_id)
         return {"avaliacao": avaliacao}
-    finally:
-        conexao.close()
 
 
 def listar_avaliacoes(disciplina_id):
@@ -1545,47 +1552,38 @@ def aluno_matriculado(aluno_id, disciplina_id):
 
 
 def _recalcular_media(cursor, aluno_id):
-    # Usa o mesmo cursor para enxergar a nota ainda não confirmada na transação.
+    if not isinstance(cursor, Session):
+        from sqlalchemy.engine import Connection
+
+        # A Session emprestada enxerga as notas da transação externa sem encerrá-la.
+        conexao = Connection(_obter_engine(), connection=cursor.connection)
+        conexao.begin()
+        with Session(bind=conexao, join_transaction_mode="rollback_only") as s:
+            try:
+                return _recalcular_media(s, aluno_id)
+            except IntegrityError as erro:
+                raise erro.orig from None
+    # Usa a mesma Session para enxergar a nota ainda não confirmada na transação.
     materias = regras.montar_boletim(linhas_boletim(aluno_id, cursor=cursor), buscar_regra_avaliacao(cursor))
     media = regras.media_simples([m["media"] for m in materias])
-    cursor.execute(
-        "UPDATE alunos SET media = %s WHERE id = %s",
-        (media if media is not None else 0, aluno_id),
-    )
+    cursor.execute(update(Aluno).where(Aluno.id == aluno_id).values(media=media if media is not None else 0))
 
 
 def lancar_nota(avaliacao_id, aluno_id, valor):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            """
-            INSERT INTO notas (avaliacao_id, aluno_id, valor) VALUES (%s, %s, %s)
-            ON CONFLICT (avaliacao_id, aluno_id) DO UPDATE SET valor = EXCLUDED.valor
-            """,
-            (avaliacao_id, aluno_id, valor),
-        )
-        _recalcular_media(cursor, aluno_id)
-        conexao.commit()
-    finally:
-        conexao.close()
+    with sessao() as s:
+        s.execute(pg_insert(Nota).values(avaliacao_id=avaliacao_id, aluno_id=aluno_id, valor=valor)
+                  .on_conflict_do_update(index_elements=[Nota.avaliacao_id, Nota.aluno_id], set_={"valor": valor}))
+        _recalcular_media(s, aluno_id)
 
 
 def apagar_nota(avaliacao_id, aluno_id):
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            "DELETE FROM notas WHERE avaliacao_id = %s AND aluno_id = %s",
-            (avaliacao_id, aluno_id),
-        )
-        excluido = cursor.rowcount > 0
+    with sessao() as s:
+        excluido = s.execute(delete(Nota).where(
+            Nota.avaliacao_id == avaliacao_id, Nota.aluno_id == aluno_id,
+        )).rowcount > 0
         if excluido:
-            _recalcular_media(cursor, aluno_id)
-        conexao.commit()
+            _recalcular_media(s, aluno_id)
         return excluido
-    finally:
-        conexao.close()
 
 
 def avaliacao_tem_notas(avaliacao_id):
@@ -1602,24 +1600,38 @@ def excluir_avaliacao(avaliacao_id):
 
 
 def linhas_boletim(aluno_id=None, professor_id=None, cursor=None):
-    consulta = """
-        SELECT m.aluno_id, d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
-               a.id AS a_id, a.nome AS a_nome, a.peso::float AS peso, n.valor::float AS valor,
-               a.periodo_id, a.tipo, a.item_id, a.publicada, a.prazo
-        FROM matriculas m
-        JOIN disciplinas d ON d.id = m.disciplina_id
-        LEFT JOIN avaliacoes a ON a.disciplina_id = d.id
-        LEFT JOIN notas n ON n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id
-        WHERE (%s IS NULL OR m.aluno_id = %s)
-          AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY m.aluno_id, d.id, a.id
-        """
-    parametros = (aluno_id, aluno_id, professor_id, professor_id)
+    from sqlalchemy import Float
+
     if cursor is None:
-        linhas = consultar(consulta, parametros)
-    else:
-        cursor.execute(consulta, parametros)
-        linhas = cursor.fetchall()
+        with sessao() as s:
+            return linhas_boletim(aluno_id, professor_id, cursor=s)
+    if not isinstance(cursor, Session):
+        from sqlalchemy.engine import Connection
+
+        # Só fecha a Session; a conexão e a transação pertencem ao chamador.
+        conexao = Connection(_obter_engine(), connection=cursor.connection)
+        conexao.begin()
+        with Session(bind=conexao, join_transaction_mode="rollback_only") as s:
+            try:
+                return linhas_boletim(aluno_id, professor_id, cursor=s)
+            except IntegrityError as erro:
+                raise erro.orig from None
+    consulta = select(
+        Matricula.aluno_id, Disciplina.id.label("d_id"), Disciplina.nome.label("d_nome"),
+        Disciplina.carga_horaria, Avaliacao.id.label("a_id"), Avaliacao.nome.label("a_nome"),
+        Avaliacao.peso.cast(Float).label("peso"), Nota.valor.cast(Float).label("valor"),
+        Avaliacao.periodo_id, Avaliacao.tipo, Avaliacao.item_id, Avaliacao.publicada, Avaliacao.prazo,
+    ).select_from(Matricula).join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+    consulta = consulta.outerjoin(Avaliacao, Avaliacao.disciplina_id == Disciplina.id).outerjoin(
+        Nota, (Nota.avaliacao_id == Avaliacao.id) & (Nota.aluno_id == Matricula.aluno_id)
+    )
+    if aluno_id is not None:
+        consulta = consulta.where(Matricula.aluno_id == aluno_id)
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    linhas = [_dict_linha(linha) for linha in cursor.execute(
+        consulta.order_by(Matricula.aluno_id, Disciplina.id, Avaliacao.id)
+    ).mappings()]
     for linha in linhas:
         if linha["peso"] is not None and linha["peso"].is_integer():
             linha["peso"] = int(linha["peso"])
@@ -1628,23 +1640,26 @@ def linhas_boletim(aluno_id=None, professor_id=None, cursor=None):
 
 def avaliacoes_pendentes(professor_id=None):
     periodos = [p["id"] for p in buscar_regra_avaliacao()["periodos"] if not p["fechado"]]
-    return consultar(
-        """
-        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria, a.id AS a_id, a.nome AS a_nome, a.peso,
-               a.periodo_id, a.tipo, a.item_id, a.publicada, a.prazo
-        FROM avaliacoes a
-        JOIN disciplinas d ON d.id = a.disciplina_id
-        JOIN semestres s ON s.id = d.semestre_id
-        WHERE s.encerrado_em IS NULL AND a.periodo_id = ANY(%s)
-          AND EXISTS (
-              SELECT 1 FROM matriculas m WHERE m.disciplina_id = d.id
-              AND NOT EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id AND n.aluno_id = m.aluno_id)
-          )
-          AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY d.id, a.id
-        """,
-        (periodos, professor_id, professor_id),
-    )
+    with sessao() as s:
+        tem_nota = select(Nota.avaliacao_id).where(
+            Nota.avaliacao_id == Avaliacao.id, Nota.aluno_id == Matricula.aluno_id,
+        ).correlate(Avaliacao, Matricula).exists()
+        aluno_pendente = select(Matricula.id).where(
+            Matricula.disciplina_id == Disciplina.id, ~tem_nota,
+        ).correlate(Disciplina, Avaliacao).exists()
+        consulta = select(
+            Disciplina.id.label("d_id"), Disciplina.nome.label("d_nome"), Disciplina.carga_horaria,
+            Avaliacao.id.label("a_id"), Avaliacao.nome.label("a_nome"), Avaliacao.peso,
+            Avaliacao.periodo_id, Avaliacao.tipo, Avaliacao.item_id, Avaliacao.publicada, Avaliacao.prazo,
+        ).select_from(Avaliacao).join(Disciplina, Disciplina.id == Avaliacao.disciplina_id)
+        consulta = consulta.join(Semestre, Semestre.id == Disciplina.semestre_id).where(
+            Semestre.encerrado_em.is_(None), Avaliacao.periodo_id.in_(periodos), aluno_pendente,
+        )
+        if professor_id is not None:
+            consulta = consulta.where(Disciplina.professor_id == professor_id)
+        return [_dict_linha(linha) for linha in s.execute(
+            consulta.order_by(Disciplina.id, Avaliacao.id)
+        ).mappings()]
 
 
 # --------------------------------------------------------------------------
