@@ -1,24 +1,12 @@
 """
-CAMADA DE BANCO (db.py)  —  ESQUELETO, implemente você mesmo
-============================================================
+CAMADA DE BANCO (db.py)
+======================
 
-Esta é a ÚNICA parte do projeto que "fala SQL". As rotas (main.py) nunca
-escrevem SQL: elas chamam as funções daqui. Essa separação em camadas é o
-coração do módulo.
+O acesso ao banco usa SQLAlchemy 2 e os modelos definidos em models.py.
+O helper sessao() abre a Session, confirma a transação e relança a exceção
+original em caso de IntegrityError. As rotas chamam as funções desta camada.
 
-REGRA DE OURO (segurança): os VALORES que vêm do cliente vão SEMPRE como %s
-+ tupla de parâmetros. Nunca concatene dados do usuário na string SQL
-(isso abre SQL Injection).
-
-Ordem sugerida de implementação:
-  1. Configuração + conectar()      -> abrir conexão com o PostgreSQL
-  2. criar_tabelas()                -> criar alunos, disciplinas, matriculas
-  3. CRUD de alunos                 -> inserir / listar / buscar / atualizar / excluir
-  4. CRUD de disciplinas            (Desafio 2)
-  5. matrículas + JOIN              (Desafio 3)
-
-O modelo de dados (as 3 tabelas) está definido em `esquema.sql` — use como
-referência ao escrever criar_tabelas().
+criar_tabelas() mantém o DDL e as migrações idempotentes em SQL.
 """
 
 import os
@@ -203,13 +191,30 @@ def executar_retornando(sql, valores=()):
 
 
 def listar_paginado(tabela, condicoes, valores, ordem, pagina, tamanho):
-    # tabela e ordem sao constantes internas (nunca vem do cliente)
-    onde = (" WHERE " + " AND ".join(condicoes)) if condicoes else ""
-    total = consultar(f"SELECT COUNT(*) AS n FROM {tabela}{onde}", tuple(valores), um=True)["n"]
-    itens = consultar(
-        f"SELECT * FROM {tabela}{onde} ORDER BY {ordem} LIMIT %s OFFSET %s",
-        tuple(valores) + (tamanho, (pagina - 1) * tamanho),
-    )
+    from sqlalchemy import literal_column, text
+
+    # tabela e ordem sao constantes internas (nunca vem do cliente).
+    # Preserva os joins e o unnest recebidos dos chamadores, com valores vinculados.
+    onde = " AND ".join(condicoes)
+    parametros = {}
+    for indice, valor in enumerate(valores):
+        nome = f"valor_{indice}"
+        parametros[nome] = valor
+        if "%s" in tabela:
+            tabela = tabela.replace("%s", f"(:{nome})", 1)
+        else:
+            onde = onde.replace("%s", f"(:{nome})", 1)
+    contagem = select(func.count()).select_from(text(tabela))
+    consulta = select(literal_column("*")).select_from(text(tabela))
+    if condicoes:
+        contagem = contagem.where(text(onde))
+        consulta = consulta.where(text(onde))
+    with sessao() as s:
+        total = s.scalar(contagem, parametros)
+        itens = [dict(linha) for linha in s.execute(
+            consulta.order_by(text(ordem)).limit(tamanho).offset((pagina - 1) * tamanho),
+            parametros,
+        ).mappings()]
     return {"itens": itens, "total": total, "pagina": pagina, "tamanho": tamanho}
 
 
@@ -1901,37 +1906,58 @@ _COLUNAS_EVENTO = """
 
 
 def listar_eventos(usuario, de=None, ate=None):
+    from sqlalchemy import Integer, cast
+    from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, array
+    from models import EventoTurma
+
     # O recorte por perfil mora aqui: escola vê tudo; professor e aluno, os gerais e os das turmas deles.
-    condicoes = []
-    valores = []
-    if usuario["perfil"] == "professor":
-        condicoes.append("""(e.todas_turmas OR EXISTS (
-            SELECT 1 FROM eventos_turmas et JOIN disciplinas d ON d.turma_id = et.turma_id
-            WHERE et.evento_id = e.id AND d.professor_id = %s))""")
-        valores.append(usuario["id"])
-    elif usuario["perfil"] == "aluno":
-        condicoes.append("""(e.todas_turmas OR EXISTS (
-            SELECT 1 FROM eventos_turmas et JOIN alunos al ON al.turma_id = et.turma_id
-            WHERE et.evento_id = e.id AND al.id = %s) OR EXISTS (
-            SELECT 1 FROM eventos_turmas et JOIN disciplinas d ON d.turma_id = et.turma_id
-            JOIN matriculas m ON m.disciplina_id = d.id
-            WHERE et.evento_id = e.id AND m.aluno_id = %s))""")
-        valores.extend([usuario["aluno_id"], usuario["aluno_id"]])
-    if de is not None:
-        condicoes.append("COALESCE(e.fim, e.data) >= %s")
-        valores.append(de)
-    if ate is not None:
-        condicoes.append("e.data <= %s")
-        valores.append(ate)
-    onde = (" WHERE " + " AND ".join(condicoes)) if condicoes else ""
-    return consultar(
-        f"SELECT {_COLUNAS_EVENTO} FROM eventos e{onde} ORDER BY e.data, e.hora_inicio, e.id",
-        tuple(valores),
+    turma_ids = (select(func.array_agg(aggregate_order_by(EventoTurma.turma_id, EventoTurma.turma_id)))
+                 .where(EventoTurma.evento_id == Evento.id).correlate(Evento).scalar_subquery())
+    consulta = select(
+        Evento.id, Evento.tipo, Evento.titulo, Evento.data, Evento.fim,
+        func.to_char(Evento.hora_inicio, "HH24:MI").label("hora_inicio"),
+        func.to_char(Evento.hora_fim, "HH24:MI").label("hora_fim"),
+        Evento.todas_turmas, Evento.disciplina_id, Evento.descricao,
+        func.coalesce(turma_ids, cast(array([]), ARRAY(Integer))).label("turma_ids"),
     )
+    if usuario["perfil"] == "professor":
+        consulta = consulta.where(Evento.todas_turmas | select(EventoTurma.evento_id)
+            .join(Disciplina, Disciplina.turma_id == EventoTurma.turma_id)
+            .where(EventoTurma.evento_id == Evento.id, Disciplina.professor_id == usuario["id"]).exists())
+    elif usuario["perfil"] == "aluno":
+        consulta = consulta.where(Evento.todas_turmas | select(EventoTurma.evento_id)
+            .join(Aluno, Aluno.turma_id == EventoTurma.turma_id)
+            .where(EventoTurma.evento_id == Evento.id, Aluno.id == usuario["aluno_id"]).exists()
+            | select(EventoTurma.evento_id)
+            .join(Disciplina, Disciplina.turma_id == EventoTurma.turma_id)
+            .join(Matricula, Matricula.disciplina_id == Disciplina.id)
+            .where(EventoTurma.evento_id == Evento.id, Matricula.aluno_id == usuario["aluno_id"]).exists())
+    if de is not None:
+        consulta = consulta.where(func.coalesce(Evento.fim, Evento.data) >= de)
+    if ate is not None:
+        consulta = consulta.where(Evento.data <= ate)
+    with sessao() as s:
+        return [dict(linha) for linha in s.execute(
+            consulta.order_by(Evento.data, Evento.hora_inicio, Evento.id)
+        ).mappings()]
 
 
 def buscar_evento(evento_id):
-    return consultar(f"SELECT {_COLUNAS_EVENTO} FROM eventos e WHERE e.id = %s", (evento_id,), um=True)
+    from sqlalchemy import Integer, cast
+    from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, array
+    from models import EventoTurma
+
+    turma_ids = (select(func.array_agg(aggregate_order_by(EventoTurma.turma_id, EventoTurma.turma_id)))
+                 .where(EventoTurma.evento_id == Evento.id).correlate(Evento).scalar_subquery())
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            select(Evento.id, Evento.tipo, Evento.titulo, Evento.data, Evento.fim,
+                   func.to_char(Evento.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(Evento.hora_fim, "HH24:MI").label("hora_fim"),
+                   Evento.todas_turmas, Evento.disciplina_id, Evento.descricao,
+                   func.coalesce(turma_ids, cast(array([]), ARRAY(Integer))).label("turma_ids"))
+            .where(Evento.id == evento_id)
+        ).mappings().first())
 
 
 def turmas_existem(turma_ids):
@@ -1946,40 +1972,32 @@ def disciplina_existe(disciplina_id):
 
 
 def salvar_evento(evento, evento_id=None):
+    from sqlalchemy import Integer, cast
+    from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, array
+    from models import EventoTurma
+
     # Cria (evento_id None) ou troca o evento inteiro; as turmas vão juntas, na mesma transação.
-    campos = (
-        evento["tipo"], evento["titulo"], evento["data"], evento["fim"], evento["hora_inicio"],
-        evento["hora_fim"], evento["todas_turmas"], evento["disciplina_id"], evento["descricao"],
-    )
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
+    campos = {nome: evento[nome] for nome in (
+        "tipo", "titulo", "data", "fim", "hora_inicio", "hora_fim", "todas_turmas", "disciplina_id", "descricao",
+    )}
+    with sessao() as s:
         if evento_id is None:
-            cursor.execute(
-                """INSERT INTO eventos (tipo, titulo, data, fim, hora_inicio, hora_fim, todas_turmas,
-                                        disciplina_id, descricao)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                campos,
-            )
-            evento_id = cursor.fetchone()["id"]
+            evento_id = s.scalar(insert(Evento).values(**campos).returning(Evento.id))
         else:
-            cursor.execute(
-                """UPDATE eventos SET tipo = %s, titulo = %s, data = %s, fim = %s, hora_inicio = %s,
-                          hora_fim = %s, todas_turmas = %s, disciplina_id = %s, descricao = %s
-                   WHERE id = %s""",
-                campos + (evento_id,),
-            )
-            cursor.execute("DELETE FROM eventos_turmas WHERE evento_id = %s", (evento_id,))
+            s.execute(update(Evento).where(Evento.id == evento_id).values(**campos))
+            s.execute(delete(EventoTurma).where(EventoTurma.evento_id == evento_id))
         for turma_id in sorted(set(evento["turma_ids"])):
-            cursor.execute(
-                "INSERT INTO eventos_turmas (evento_id, turma_id) VALUES (%s, %s)", (evento_id, turma_id),
-            )
-        cursor.execute(f"SELECT {_COLUNAS_EVENTO} FROM eventos e WHERE e.id = %s", (evento_id,))
-        salvo = cursor.fetchone()
-        conexao.commit()
-        return salvo
-    finally:
-        conexao.close()
+            s.execute(insert(EventoTurma).values(evento_id=evento_id, turma_id=turma_id))
+        turma_ids = (select(func.array_agg(aggregate_order_by(EventoTurma.turma_id, EventoTurma.turma_id)))
+                     .where(EventoTurma.evento_id == Evento.id).correlate(Evento).scalar_subquery())
+        return _dict_linha(s.execute(
+            select(Evento.id, Evento.tipo, Evento.titulo, Evento.data, Evento.fim,
+                   func.to_char(Evento.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(Evento.hora_fim, "HH24:MI").label("hora_fim"),
+                   Evento.todas_turmas, Evento.disciplina_id, Evento.descricao,
+                   func.coalesce(turma_ids, cast(array([]), ARRAY(Integer))).label("turma_ids"))
+            .where(Evento.id == evento_id)
+        ).mappings().first())
 
 
 def excluir_evento(evento_id):
@@ -2019,15 +2037,28 @@ def _montar_pedido(linha):
 
 def listar_pedidos(usuario):
     # Escola vê todos; professor, os seus; aluno, só os aprovados das disciplinas dele (sem motivo nem resposta).
-    condicao, valores = "", ()
+    consulta = (select(
+        PedidoAula.id, PedidoAula.professor_id,
+        func.coalesce(Usuario.nome, Usuario.email).label("professor_nome"),
+        PedidoAula.disciplina_id, Disciplina.nome.label("disciplina_nome"), PedidoAula.data,
+        func.to_char(PedidoAula.hora_inicio, "HH24:MI").label("hora_inicio"),
+        func.to_char(PedidoAula.hora_fim, "HH24:MI").label("hora_fim"),
+        PedidoAula.sala_id, PedidoAula.motivo, PedidoAula.status, PedidoAula.resposta, PedidoAula.sug_data,
+        func.to_char(PedidoAula.sug_hora_inicio, "HH24:MI").label("sug_hora_inicio"),
+        func.to_char(PedidoAula.sug_hora_fim, "HH24:MI").label("sug_hora_fim"),
+        PedidoAula.sug_sala_id, PedidoAula.aula_id,
+    ).select_from(PedidoAula).join(Usuario, Usuario.id == PedidoAula.professor_id)
+        .join(Disciplina, Disciplina.id == PedidoAula.disciplina_id))
     if usuario["perfil"] == "professor":
-        condicao, valores = "WHERE p.professor_id = %s AND d.professor_id = %s", (usuario["id"], usuario["id"])
+        consulta = consulta.where(PedidoAula.professor_id == usuario["id"], Disciplina.professor_id == usuario["id"])
     elif usuario["perfil"] == "aluno":
-        condicao = """WHERE p.status = 'aprovada' AND EXISTS (
-            SELECT 1 FROM matriculas m WHERE m.disciplina_id = p.disciplina_id AND m.aluno_id = %s)"""
-        valores = (usuario["aluno_id"],)
-    linhas = consultar(f"{_SELECT_PEDIDO} {condicao} ORDER BY p.criado_em DESC, p.id DESC", valores)
-    pedidos = [_montar_pedido(linha) for linha in linhas]
+        consulta = consulta.where(PedidoAula.status == "aprovada", select(Matricula.id)
+            .where(Matricula.disciplina_id == PedidoAula.disciplina_id,
+                   Matricula.aluno_id == usuario["aluno_id"]).exists())
+    with sessao() as s:
+        pedidos = [_montar_pedido(linha) for linha in s.execute(
+            consulta.order_by(PedidoAula.criado_em.desc(), PedidoAula.id.desc())
+        ).mappings()]
     if usuario["perfil"] == "aluno":
         for pedido in pedidos:
             pedido["motivo"] = ""
@@ -2067,22 +2098,21 @@ def inserir_pedido(professor_id, disciplina_id, data, hora_inicio, hora_fim, sal
 
 def responder_pedido(pedido_id, status_atual, status_novo, **campos):
     # Só muda se o pedido ainda estiver no status esperado; devolve None se alguém respondeu antes.
-    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-    colunas = f", {colunas}" if colunas else ""
-    atualizado = executar_retornando(
-        f"UPDATE pedidos_aula SET status = %s{colunas} WHERE id = %s AND status = %s RETURNING id",
-        (status_novo,) + tuple(campos.values()) + (pedido_id, status_atual),
-    )
+    with sessao() as s:
+        atualizado = s.scalar(
+            update(PedidoAula).where(PedidoAula.id == pedido_id, PedidoAula.status == status_atual)
+            .values(status=status_novo, **campos).returning(PedidoAula.id)
+        )
     return buscar_pedido(pedido_id) if atualizado is not None else None
 
 
 def aprovar_pedido(pedido_id, status_atual, aceitar_sugestao=False):
     # Cria a aula extra e marca o pedido como aprovado, na mesma transação. None = já respondido.
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute("SELECT * FROM pedidos_aula WHERE id = %s AND status = %s FOR UPDATE", (pedido_id, status_atual))
-        pedido = cursor.fetchone()
+    with sessao() as s:
+        pedido = _dict_linha(s.execute(
+            select(*PedidoAula.__table__.columns)
+            .where(PedidoAula.id == pedido_id, PedidoAula.status == status_atual).with_for_update()
+        ).mappings().first())
         if pedido is None:
             return None
         if aceitar_sugestao:
@@ -2090,24 +2120,14 @@ def aprovar_pedido(pedido_id, status_atual, aceitar_sugestao=False):
         else:
             data, inicio, fim, sala_id = pedido["data"], pedido["hora_inicio"], pedido["hora_fim"], pedido["sala_id"]
         if sala_id is None:
-            cursor.execute("SELECT sala_id FROM disciplinas WHERE id = %s", (pedido["disciplina_id"],))
-            sala_id = cursor.fetchone()["sala_id"]
-        cursor.execute(
-            """INSERT INTO aulas (disciplina_id, data, hora_inicio, hora_fim, origem)
-               VALUES (%s, %s, %s, %s, 'extra') RETURNING id""",
-            (pedido["disciplina_id"], data, inicio, fim),
-        )
-        aula_id = cursor.fetchone()["id"]
-        cursor.execute(
-            """UPDATE pedidos_aula SET status = 'aprovada', aula_id = %s, data = %s, hora_inicio = %s,
-                      hora_fim = %s, sala_id = %s, sug_data = NULL, sug_hora_inicio = NULL,
-                      sug_hora_fim = NULL, sug_sala_id = NULL
-               WHERE id = %s""",
-            (aula_id, data, inicio, fim, sala_id, pedido_id),
-        )
-        conexao.commit()
-    finally:
-        conexao.close()
+            sala_id = s.scalar(select(Disciplina.sala_id).where(Disciplina.id == pedido["disciplina_id"]))
+        aula_id = s.scalar(insert(Aula).values(
+            disciplina_id=pedido["disciplina_id"], data=data, hora_inicio=inicio, hora_fim=fim, origem="extra",
+        ).returning(Aula.id))
+        s.execute(update(PedidoAula).where(PedidoAula.id == pedido_id).values(
+            status="aprovada", aula_id=aula_id, data=data, hora_inicio=inicio, hora_fim=fim, sala_id=sala_id,
+            sug_data=None, sug_hora_inicio=None, sug_hora_fim=None, sug_sala_id=None,
+        ))
     return buscar_pedido(pedido_id)
 
 
