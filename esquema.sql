@@ -129,6 +129,27 @@ CREATE TABLE IF NOT EXISTS notas (
     PRIMARY KEY (avaliacao_id, aluno_id)
 );
 
+CREATE TABLE IF NOT EXISTS regra_avaliacao (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    dados JSONB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conselho (
+    aluno_id INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+    disciplina_id INTEGER REFERENCES disciplinas(id) ON DELETE CASCADE,
+    PRIMARY KEY (aluno_id, disciplina_id)
+);
+
+ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS periodo_id VARCHAR(10) NULL;
+ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS tipo VARCHAR(14) NOT NULL DEFAULT 'extra'
+    CHECK (tipo IN ('obrigatoria', 'participacao', 'extra', 'recuperacao', 'final'));
+ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS item_id VARCHAR(10) NULL;
+ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS publicada BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS prazo DATE NULL;
+ALTER TABLE avaliacoes DROP CONSTRAINT IF EXISTS avaliacoes_peso_check;
+ALTER TABLE avaliacoes ALTER COLUMN peso TYPE NUMERIC(6,2);
+ALTER TABLE avaliacoes ADD CONSTRAINT avaliacoes_peso_check CHECK (peso >= 0);
+
 CREATE TABLE IF NOT EXISTS aulas (
     id            SERIAL PRIMARY KEY,
     disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id) ON DELETE CASCADE,

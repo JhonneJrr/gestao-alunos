@@ -139,7 +139,7 @@ def _preparar_escrita(operacao, aluno, nome):
                   {"itens": [{"dia_semana": dia_util(hoje).isoweekday(), "hora_inicio": "08:00", "hora_fim": "09:00"}]}, 200),
         "matricular": ("POST", f"/alunos/{aluno_id}/matricular/{disciplina_id}", None, 201),
         "desmatricular": ("DELETE", f"/alunos/{aluno_id}/matricular/{disciplina_id}", None, 204),
-        "criar_avaliacao": ("POST", f"/disciplinas/{disciplina_id}/avaliacoes", {"nome": "P2", "peso": 60}, 201),
+        "criar_avaliacao": ("POST", f"/disciplinas/{disciplina_id}/avaliacoes", {"nome": "Extra", "periodo_id": "p1"}, 201),
         "excluir_avaliacao": ("DELETE", f"/avaliacoes/{avaliacao['id']}", None, 204),
         "editar_disciplina": ("PATCH", f"/disciplinas/{disciplina_id}", {"carga_horaria": 60}, 200),
         "excluir_disciplina": ("DELETE", f"/disciplinas/{disciplina_id}", None, 204),
@@ -194,7 +194,7 @@ def test_escrita_funciona_aberto_e_da_409_encerrado_sem_mudar_leituras(cliente, 
     assert resposta.json() == {"detail": detalhe}
     if operacao == "excluir_aluno":
         assert db.buscar_aluno(aluno["id"])["nome"] == "Ana"
-        assert [linha["valor"] for linha in db.linhas_boletim(aluno["id"])] == [5]
+        assert [linha["valor"] for linha in db.linhas_boletim(aluno["id"]) if linha["valor"] is not None] == [5]
     for leitura, conteudo in zip(leituras, antes):
         resposta = cliente.get(leitura, headers=prof)
         assert resposta.status_code == 200

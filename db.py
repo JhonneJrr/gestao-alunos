@@ -26,7 +26,7 @@ from datetime import date, timedelta
 from threading import Lock
 import psycopg2
 from psycopg2 import sql
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import Json, RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 from dotenv import load_dotenv
 
@@ -245,6 +245,27 @@ def criar_tabelas():
             valor        NUMERIC(4,2) NOT NULL CHECK (valor >= 0 AND valor <= 10),
             PRIMARY KEY (avaliacao_id, aluno_id)
         )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS regra_avaliacao (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            dados JSONB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS conselho (
+            aluno_id INTEGER REFERENCES alunos(id) ON DELETE CASCADE,
+            disciplina_id INTEGER REFERENCES disciplinas(id) ON DELETE CASCADE,
+            PRIMARY KEY (aluno_id, disciplina_id)
+        );
+        ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS periodo_id VARCHAR(10) NULL;
+        ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS tipo VARCHAR(14) NOT NULL DEFAULT 'extra'
+            CHECK (tipo IN ('obrigatoria', 'participacao', 'extra', 'recuperacao', 'final'));
+        ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS item_id VARCHAR(10) NULL;
+        ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS publicada BOOLEAN NOT NULL DEFAULT false;
+        ALTER TABLE avaliacoes ADD COLUMN IF NOT EXISTS prazo DATE NULL;
+        ALTER TABLE avaliacoes DROP CONSTRAINT IF EXISTS avaliacoes_peso_check;
+        ALTER TABLE avaliacoes ALTER COLUMN peso TYPE NUMERIC(6,2);
+        ALTER TABLE avaliacoes ADD CONSTRAINT avaliacoes_peso_check CHECK (peso >= 0);
     """)
 
     cursor.execute("""
@@ -1177,9 +1198,179 @@ def trocar_senha(usuario_id, senha_hash):
 # AVALIACOES E NOTAS
 # --------------------------------------------------------------------------
 
+def buscar_regra_avaliacao():
+    linha = consultar("SELECT dados FROM regra_avaliacao WHERE id = 1", um=True)
+    if linha is not None:
+        return linha["dados"]
+    semestre = semestre_ativo()
+    if semestre is None:
+        semestres = listar_semestres()
+        semestre = semestres[0] if semestres else {"inicio": date(date.today().year, 1, 1), "fim": date(date.today().year, 12, 31)}
+    meio = semestre["inicio"] + (semestre["fim"] - semestre["inicio"]) // 2
+    return {
+        "tipo": "Semestre",
+        "periodos": [
+            {"id": "p1", "nome": "1º semestre", "inicio": semestre["inicio"].isoformat(), "fim": meio.isoformat(), "fechado": False},
+            {"id": "p2", "nome": "2º semestre", "inicio": (meio + timedelta(days=1)).isoformat(), "fim": semestre["fim"].isoformat(), "fechado": False},
+        ],
+        "itens": [{"id": "i1", "nome": "P1", "tipo": "Prova", "peso": 1}, {"id": "i2", "nome": "P2", "tipo": "Prova", "peso": 1}],
+        "extras": {"permitido": True, "max": 2, "peso": 1},
+        "participacao": {"ativo": False, "peso": 1},
+        "recuperacao": {"ativo": True, "modo": "menor"},
+        "final": {"ativo": True}, "arred": "0,1", "mediaMin": 6, "freqMin": 75, "conselho": True,
+    }
+
+
+def _sincronizar_avaliacoes(cursor, disciplina_id, regra):
+    cursor.execute("""
+        SELECT d.id FROM disciplinas d JOIN semestres s ON s.id = d.semestre_id
+        WHERE d.id = %s AND s.encerrado_em IS NULL FOR UPDATE OF d
+    """, (disciplina_id,))
+    if cursor.fetchone() is None:
+        return
+    desejadas = {}
+    for periodo in regra["periodos"]:
+        for item in regra["itens"]:
+            desejadas[(periodo["id"], "obrigatoria", item["id"])] = (item["nome"], item["peso"])
+        if regra["participacao"]["ativo"]:
+            desejadas[(periodo["id"], "participacao", None)] = ("Participação", regra["participacao"]["peso"])
+        if regra["recuperacao"]["ativo"]:
+            desejadas[(periodo["id"], "recuperacao", None)] = (f"Recuperação · {periodo['nome']}", 0)
+    if regra["final"]["ativo"]:
+        desejadas[("final", "final", None)] = ("Prova final", 0)
+    cursor.execute("SELECT * FROM avaliacoes WHERE disciplina_id = %s", (disciplina_id,))
+    existentes = cursor.fetchall()
+    periodos = {p["id"] for p in regra["periodos"]}
+    for avaliacao in existentes:
+        chave = (avaliacao["periodo_id"], avaliacao["tipo"], avaliacao["item_id"])
+        if chave in desejadas:
+            nome, peso = desejadas.pop(chave)
+            cursor.execute("UPDATE avaliacoes SET nome = %s, peso = %s WHERE id = %s", (nome, peso, avaliacao["id"]))
+        elif avaliacao["tipo"] != "extra" or (avaliacao["periodo_id"] is not None and avaliacao["periodo_id"] not in periodos):
+            cursor.execute("DELETE FROM avaliacoes WHERE id = %s AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id = %s)", (avaliacao["id"], avaliacao["id"]))
+    for (periodo_id, tipo, item_id), (nome, peso) in desejadas.items():
+        cursor.execute("""
+            INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, tipo, item_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
+        """, (disciplina_id, nome, peso, periodo_id, tipo, item_id))
+
+
+def sincronizar_avaliacoes(disciplina_id):
+    regra = buscar_regra_avaliacao()
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        _sincronizar_avaliacoes(cursor, disciplina_id, regra)
+        conexao.commit()
+    finally:
+        conexao.close()
+
+
+def gravar_regra_avaliacao(dados):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT id FROM disciplinas d WHERE EXISTS (SELECT 1 FROM semestres s WHERE s.id = d.semestre_id AND s.encerrado_em IS NULL) ORDER BY id FOR UPDATE")
+        disciplinas = cursor.fetchall()
+        cursor.execute("""
+            SELECT a.periodo_id, a.tipo, a.item_id FROM avaliacoes a
+            JOIN disciplinas d ON d.id = a.disciplina_id
+            JOIN semestres s ON s.id = d.semestre_id
+            WHERE s.encerrado_em IS NULL AND EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
+        """)
+        com_notas = cursor.fetchall()
+        periodos = {p["id"] for p in dados["periodos"]}
+        itens = {i["id"] for i in dados["itens"]}
+        if any(a["periodo_id"] is not None and a["periodo_id"] != "final" and a["periodo_id"] not in periodos for a in com_notas):
+            raise ValueError("Período já tem notas: não dá para reduzir a quantidade de períodos.")
+        if any(a["tipo"] == "obrigatoria" and a["item_id"] not in itens for a in com_notas):
+            raise ValueError("Item já tem notas: não dá para remover.")
+        if not dados["final"]["ativo"] and any(a["tipo"] == "final" for a in com_notas):
+            raise ValueError("Prova final já tem notas: não dá para desligar.")
+        cursor.execute("""
+            INSERT INTO regra_avaliacao (id, dados) VALUES (1, %s)
+            ON CONFLICT (id) DO UPDATE SET dados = EXCLUDED.dados
+        """, (Json(dados),))
+        for disciplina in disciplinas:
+            _sincronizar_avaliacoes(cursor, disciplina["id"], dados)
+        conexao.commit()
+        return dados
+    finally:
+        conexao.close()
+
+
+def criar_avaliacao_extra(disciplina_id, nome, periodo_id):
+    regra = buscar_regra_avaliacao()
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        _sincronizar_avaliacoes(cursor, disciplina_id, regra)
+        if not regra["extras"]["permitido"]:
+            raise ValueError("Atividades extras desligadas.")
+        periodo = next(p for p in regra["periodos"] if p["id"] == periodo_id)
+        if periodo["fechado"]:
+            raise ValueError("Período fechado pela escola: notas travadas.")
+        cursor.execute("SELECT 1 FROM avaliacoes WHERE disciplina_id = %s AND periodo_id = %s AND LOWER(nome) = LOWER(%s)", (disciplina_id, periodo_id, nome))
+        if cursor.fetchone() is not None:
+            raise ValueError("Já existe uma avaliação com esse nome neste período.")
+        cursor.execute("SELECT COUNT(*) AS n FROM avaliacoes WHERE disciplina_id = %s AND periodo_id = %s AND tipo = 'extra'", (disciplina_id, periodo_id))
+        if cursor.fetchone()["n"] >= regra["extras"]["max"]:
+            raise ValueError(f"Limite de {regra['extras']['max']} atividades extras por período atingido.")
+        cursor.execute("""
+            INSERT INTO avaliacoes (disciplina_id, nome, peso, periodo_id, tipo)
+            VALUES (%s, %s, %s, %s, 'extra') RETURNING *
+        """, (disciplina_id, nome, regra["extras"]["peso"], periodo_id))
+        avaliacao = cursor.fetchone()
+        conexao.commit()
+        return avaliacao
+    finally:
+        conexao.close()
+
+
+def atualizar_avaliacao_extra(avaliacao_id, **campos):
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute("SELECT d.id FROM disciplinas d JOIN avaliacoes a ON a.disciplina_id = d.id WHERE a.id = %s FOR UPDATE OF d", (avaliacao_id,))
+        cursor.execute("SELECT * FROM avaliacoes WHERE id = %s", (avaliacao_id,))
+        avaliacao = cursor.fetchone()
+        if "nome" in campos:
+            if avaliacao["tipo"] != "extra":
+                raise ValueError("Só dá para alterar o nome de atividade extra.")
+            cursor.execute("""
+                SELECT 1 FROM avaliacoes WHERE disciplina_id = %s AND periodo_id IS NOT DISTINCT FROM %s
+                AND id <> %s AND LOWER(nome) = LOWER(%s)
+            """, (avaliacao["disciplina_id"], avaliacao["periodo_id"], avaliacao_id, campos["nome"]))
+            if cursor.fetchone() is not None:
+                raise ValueError("Já existe uma avaliação com esse nome neste período.")
+        colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
+        cursor.execute(f"UPDATE avaliacoes SET {colunas} WHERE id = %s RETURNING *", tuple(campos.values()) + (avaliacao_id,))
+        avaliacao = cursor.fetchone()
+        conexao.commit()
+        return avaliacao
+    finally:
+        conexao.close()
+
+
+def publicar_avaliacoes(disciplina_id, periodo_id=None):
+    return executar("""
+        UPDATE avaliacoes a SET publicada = true
+        WHERE disciplina_id = %s AND NOT publicada AND (%s IS NULL OR periodo_id = %s)
+        AND EXISTS (SELECT 1 FROM notas n WHERE n.avaliacao_id = a.id)
+    """, (disciplina_id, periodo_id, periodo_id))
+
+
+def inserir_conselho(aluno_id, disciplina_id):
+    executar("INSERT INTO conselho (aluno_id, disciplina_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aluno_id, disciplina_id))
+
+
+def excluir_conselho(aluno_id, disciplina_id):
+    executar("DELETE FROM conselho WHERE aluno_id = %s AND disciplina_id = %s", (aluno_id, disciplina_id))
+
+
 def inserir_avaliacao(disciplina_id, nome, peso):
     return executar_retornando(
-        "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING *",
+        "INSERT INTO avaliacoes (disciplina_id, nome, peso) VALUES (%s, %s, %s) RETURNING id, disciplina_id, nome, peso",
         (disciplina_id, nome, peso),
     )
 
@@ -1240,7 +1431,7 @@ def atualizar_avaliacao_se_couber(avaliacao_id, disciplina_id, **campos):
 
 
 def listar_avaliacoes(disciplina_id):
-    return consultar("SELECT * FROM avaliacoes WHERE disciplina_id = %s ORDER BY id", (disciplina_id,))
+    return consultar("SELECT * FROM avaliacoes WHERE disciplina_id = %s ORDER BY periodo_id, tipo, id", (disciplina_id,))
 
 
 def buscar_avaliacao(avaliacao_id):
@@ -1312,16 +1503,16 @@ def avaliacao_tem_notas(avaliacao_id):
 
 def excluir_avaliacao(avaliacao_id):
     return executar(
-        "DELETE FROM avaliacoes WHERE id=%s AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id=%s)",
+        "DELETE FROM avaliacoes WHERE id=%s AND tipo = 'extra' AND NOT EXISTS (SELECT 1 FROM notas WHERE avaliacao_id=%s)",
         (avaliacao_id, avaliacao_id),
     )
 
 
 def linhas_boletim(aluno_id, professor_id=None):
-    return consultar(
+    linhas = consultar(
         """
         SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
-               a.id AS a_id, a.nome AS a_nome, a.peso, n.valor::float AS valor
+               a.id AS a_id, a.nome AS a_nome, a.peso::float AS peso, n.valor::float AS valor
         FROM matriculas m
         JOIN disciplinas d ON d.id = m.disciplina_id
         LEFT JOIN avaliacoes a ON a.disciplina_id = d.id
@@ -1332,6 +1523,10 @@ def linhas_boletim(aluno_id, professor_id=None):
         """,
         (aluno_id, professor_id, professor_id),
     )
+    for linha in linhas:
+        if linha["peso"] is not None and linha["peso"].is_integer():
+            linha["peso"] = int(linha["peso"])
+    return linhas
 
 
 def avaliacoes_pendentes(professor_id=None):

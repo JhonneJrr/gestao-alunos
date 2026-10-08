@@ -16,9 +16,9 @@ def matricular(cliente, escola, aluno_id, disciplina_id):
     return cliente.post(f"/alunos/{aluno_id}/matricular/{disciplina_id}", headers=escola)
 
 
-def avaliacao(cliente, headers, disciplina_id, nome="P1", peso=40):
+def avaliacao(cliente, headers, disciplina_id, nome="Extra 1"):
     resposta = cliente.post(f"/disciplinas/{disciplina_id}/avaliacoes", headers=headers,
-                            json={"nome": nome, "peso": peso})
+                            json={"nome": nome, "periodo_id": "p1"})
     assert resposta.status_code == 201
     return resposta.json()
 
@@ -108,24 +108,24 @@ def test_patch_avaliacao_preserva_notas_limite_e_media(cliente, escola, professo
     aluno = db.inserir_aluno("Ana", 20, "1")
     db.matricular(aluno["id"], disciplina_id)
     p1 = avaliacao(cliente, escola, disciplina_id)
-    p2 = avaliacao(cliente, escola, disciplina_id, "P2", 50)
+    p2 = avaliacao(cliente, escola, disciplina_id, "Extra 2")
     for av, valor in ((p1, 10), (p2, 0)):
         assert cliente.put(f"/avaliacoes/{av['id']}/notas/{aluno['id']}", headers=escola,
                            json={"valor": valor}).status_code == 204
     notas_antes = db.consultar("SELECT * FROM notas ORDER BY avaliacao_id, aluno_id")
     url = f"/avaliacoes/{p1['id']}"
-    resposta = cliente.patch(url, headers=professor_a["headers"], json={"nome": "Prova 1", "peso": 50})
+    resposta = cliente.patch(url, headers=professor_a["headers"], json={"nome": "Prova 1", "publicada": True})
     assert resposta.status_code == 200
-    assert resposta.json() == {"id": p1["id"], "disciplina_id": disciplina_id, "nome": "Prova 1", "peso": 50}
+    assert resposta.json() == {**p1, "nome": "Prova 1", "publicada": True}
     assert db.consultar("SELECT * FROM notas ORDER BY avaliacao_id, aluno_id") == notas_antes
     assert cliente.get(f"/alunos/{aluno['id']}", headers=escola).json()["media"] == 5
-    recusada = cliente.patch(url, headers=escola, json={"nome": "Não gravar", "peso": 51})
+    recusada = cliente.patch(url, headers=escola, json={"nome": "extra 2"})
     assert recusada.status_code == 409
-    assert recusada.json() == {"detail": "A soma dos pesos não pode passar de 100 (já soma 50)"}
+    assert recusada.json() == {"detail": "Já existe uma avaliação com esse nome neste período."}
     assert db.buscar_avaliacao(p1["id"])["nome"] == "Prova 1"
-    assert db.buscar_avaliacao(p1["id"])["peso"] == 50
+    assert db.buscar_avaliacao(p1["id"])["peso"] == 1
     assert cliente.patch(url, headers=escola, json={"nome": "Final"}).status_code == 200
-    assert db.buscar_avaliacao(p1["id"])["peso"] == 50
+    assert db.buscar_avaliacao(p1["id"])["peso"] == 1
     assert db.consultar("SELECT * FROM notas ORDER BY avaliacao_id, aluno_id") == notas_antes
 
 
@@ -135,10 +135,10 @@ def test_patch_avaliacao_valida_campos(cliente, escola, corpo):
     disciplina = db.inserir_disciplina("Python", 40)
     av = avaliacao(cliente, escola, disciplina["id"])
     url = f"/avaliacoes/{av['id']}"
-    assert cliente.patch(url, headers=escola, json={"nome": "a" * 100, "peso": 100}).status_code == 200
+    assert cliente.patch(url, headers=escola, json={"nome": "a" * 100}).status_code == 200
     assert cliente.patch(url, headers=escola, json=corpo).status_code == 422
-    assert db.buscar_avaliacao(av["id"])["peso"] == 100
-    assert cliente.patch(url, headers=escola, json={"nome": "P", "peso": 1}).status_code == 200
+    assert db.buscar_avaliacao(av["id"])["peso"] == 1
+    assert cliente.patch(url, headers=escola, json={"nome": "P"}).status_code == 200
 
 
 def test_patch_avaliacao_permissoes_404_e_semestre(cliente, escola, professor_a, professor_b,
@@ -152,13 +152,13 @@ def test_patch_avaliacao_permissoes_404_e_semestre(cliente, escola, professor_a,
         resposta = cliente.patch(url, headers=headers, json={"nome": "Proibido"})
         assert resposta.status_code == 403 and resposta.json() == {"detail": mensagem}
         assert db.buscar_avaliacao(av["id"])["nome"] == "Permitido"
-    assert cliente.patch(url, headers=escola, json={"peso": 30}).status_code == 200
+    assert cliente.patch(url, headers=escola, json={"publicada": True}).status_code == 200
     inexistente = cliente.patch("/avaliacoes/999", headers=escola, json={"nome": "P"})
     assert inexistente.status_code == 404 and inexistente.json() == {"detail": "Avaliação não encontrada"}
     db.encerrar_semestre(semestre["id"])
-    encerrado = cliente.patch(url, headers=professor_a["headers"], json={"peso": 20})
+    encerrado = cliente.patch(url, headers=professor_a["headers"], json={"publicada": False})
     assert encerrado.status_code == 409 and encerrado.json() == {"detail": "Semestre encerrado"}
-    assert db.buscar_avaliacao(av["id"])["peso"] == 30
+    assert db.buscar_avaliacao(av["id"])["publicada"] is True
 
 
 @pytest.mark.parametrize("historico", ["nota", "presenca", "falta"])
@@ -173,7 +173,8 @@ def test_excluir_disciplina_protege_historico_e_sem_historico_204(cliente, escol
         db.inserir_aviso("Aviso", "Texto", date.today(), d["id"])
         db.inserir_pedido(professor_a["usuario"]["id"], d["id"], date.today(), "08:00", "09:00", None, "Extra")
     if historico == "nota":
-        db.lancar_nota(db.listar_avaliacoes(com["id"])[0]["id"], aluno["id"], 0)
+        av = next(a for a in db.listar_avaliacoes(com["id"]) if a["tipo"] == "extra")
+        db.lancar_nota(av["id"], aluno["id"], 0)
     else:
         db.registrar_chamada(com["id"], date.today(), [{"aluno_id": aluno["id"], "presente": historico == "presenca"}])
     assert cliente.delete(f"/disciplinas/{sem['id']}", headers=escola).status_code == 204
@@ -228,7 +229,7 @@ def test_frequencia_geral_soma_aulas_na_situacao_portal_e_dashboard(cliente, esc
     for d in (curta, longa, sem_aulas):
         db.matricular(aluno["id"], d["id"])
     for d in (curta, longa):
-        av = avaliacao(cliente, escola, d["id"], peso=100)
+        av = avaliacao(cliente, escola, d["id"])
         db.lancar_nota(av["id"], aluno["id"], 6)
     for d, quantidade, presente in ((curta, 10, False), (longa, 90, True)):
         for i in range(quantidade):

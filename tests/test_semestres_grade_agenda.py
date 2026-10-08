@@ -284,7 +284,9 @@ def test_migracao_de_esquema_antigo_preserva_dados():
     }]
     assert db.presencas_do_dia(disciplina["id"], hoje) == [{"aluno_id": aluno["id"], "presente": True}]
     assert db.aluno_matriculado(aluno["id"], disciplina["id"])
-    assert db.buscar_avaliacao(avaliacao["id"]) == avaliacao
+    assert db.buscar_avaliacao(avaliacao["id"]) == {
+        **avaliacao, "periodo_id": None, "tipo": "extra", "item_id": None, "publicada": False, "prazo": None,
+    }
     assert db.consultar("SELECT valor FROM notas", um=True)["valor"] == 8
     assert db.buscar_aluno(aluno["id"])["media"] == 8
     db.executar("UPDATE semestres SET encerrado_em = CURRENT_TIMESTAMP WHERE id = %s", (ativo["id"],))

@@ -437,12 +437,17 @@ def agenda_escolar(professor_a, professor_b, criar_aluno_logado):
         "t1": db.salvar_evento(evento_do_portal("Turma 1", [turma_1["id"]])),
         "t2": db.salvar_evento(evento_do_portal("Turma 2", [turma_2["id"]])),
     }
-    hoje = date.today()
+    # Dias úteis a partir de hoje + 10, exceto terça (a grade da disciplina A cai na terça e geraria aula no mesmo dia).
+    dias, dia = [], date.today() + timedelta(days=10)
+    while len(dias) < 3:
+        if dia.isoweekday() in (1, 3, 4, 5):
+            dias.append(dia)
+        dia += timedelta(days=1)
     pedidos = {
-        "pendente": db.inserir_pedido(professor_a["usuario"]["id"], da, hoje + timedelta(days=10), "13:30", "15:10", sala_1["id"], "Reposição."),
-        "de_b": db.inserir_pedido(professor_b["usuario"]["id"], db_id, hoje + timedelta(days=11), "13:30", "15:10", sala_2["id"], "Revisão."),
+        "pendente": db.inserir_pedido(professor_a["usuario"]["id"], da, dias[0], "13:30", "15:10", sala_1["id"], "Reposição."),
+        "de_b": db.inserir_pedido(professor_b["usuario"]["id"], db_id, dias[1], "13:30", "15:10", sala_2["id"], "Revisão."),
     }
-    aprovado = db.inserir_pedido(professor_a["usuario"]["id"], da, hoje + timedelta(days=12), "13:30", "15:10", sala_1["id"], "Extra.")
+    aprovado = db.inserir_pedido(professor_a["usuario"]["id"], da, dias[2], "13:30", "15:10", sala_1["id"], "Extra.")
     pedidos["aprovado"] = db.aprovar_pedido(aprovado["id"], "pendente")
     return {
         "turmas": (turma_1, turma_2), "salas": (sala_1, sala_2), "eventos": eventos, "pedidos": pedidos,

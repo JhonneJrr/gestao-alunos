@@ -471,6 +471,8 @@ def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, pr
         db.matricular(aluno["id"], disciplina_id)
         aula = db.inserir_aula(disciplina_id, hoje)
         avaliacao = db.inserir_avaliacao(disciplina_id, "P1", 40)
+        if metodo == "GET" and rota.endswith("/avaliacoes"):
+            db.sincronizar_avaliacoes(disciplina_id)
         if "notas" in rota and metodo == "DELETE":
             db.lancar_nota(avaliacao["id"], aluno["id"], 7)
         if metodo == "GET":
@@ -484,7 +486,7 @@ def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, pr
         "remarcar": {"json": {"data": (hoje + timedelta(days=1)).isoformat()}},
         "chamada": {"json": {"data": hoje.isoformat(), "presencas": [{"aluno_id": aluno["id"], "presente": True}]}},
         "dia": {"params": {"data": hoje.isoformat()}},
-        "avaliacao": {"json": {"nome": "P2", "peso": 20}},
+        "avaliacao": {"json": {"nome": "Extra", "periodo_id": "p1"}},
         "nota": {"json": {"valor": 8}},
     }[dados]
     propria = rota.format(**recursos[0])
@@ -496,7 +498,11 @@ def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, pr
     negada = cliente.request(metodo, outra, headers=professor_a["headers"], **argumentos)
     assert negada.status_code == 403
     assert negada.json()["detail"] == "Sem permissão para esta disciplina"
-    assert cliente.request(metodo, outra, headers=headers_aluno, **argumentos).status_code == 403
+    resposta_aluno = cliente.request(metodo, outra, headers=headers_aluno, **argumentos)
+    if metodo == "GET" and rota.endswith("/avaliacoes"):
+        assert resposta_aluno.status_code == 200 and resposta_aluno.json() == []
+    else:
+        assert resposta_aluno.status_code == 403
     assert {tabela: db.consultar(f"SELECT * FROM {tabela} ORDER BY 1, 2") for tabela in antes} == antes
     permitida_escola = cliente.request(metodo, outra, headers=escola, **argumentos)
     assert permitida_escola.status_code == codigo
@@ -511,7 +517,8 @@ def test_operacao_exige_disciplina_do_professor(cliente, escola, professor_a, pr
             elif rota.endswith("/frequencia.csv"):
                 assert f"{aluno['matricula']};Ana;1;1;100.0" in resposta.content.decode("utf-8-sig")
             else:
-                assert [item["id"] for item in resposta.json()] == [recurso["avaliacao_id"]]
+                assert len(resposta.json()) == 8
+                assert recurso["avaliacao_id"] in [item["id"] for item in resposta.json()]
     inexistente = rota.format(disciplina_id=999, aula_id=999, avaliacao_id=999, aluno_id=aluno["id"])
     assert cliente.request(metodo, inexistente, headers=professor_a["headers"], **argumentos).status_code == 404
 

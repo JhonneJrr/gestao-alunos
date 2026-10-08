@@ -66,9 +66,9 @@ def chamada(cliente, headers, disciplina_id, dia, aluno_ids, presente=True):
     })
 
 
-def lancar_nota_pela_api(cliente, c, aluno_id, valor=6, nome="P1", peso=100):
+def lancar_nota_pela_api(cliente, c, aluno_id, valor=6, nome="Extra"):
     # Avaliacao + nota na disciplina A, feitas pelo professor dono. Devolve a avaliacao criada.
-    avaliacao = cliente.post(f"/disciplinas/{c['disc_a']}/avaliacoes", json={"nome": nome, "peso": peso}, headers=c["a"])
+    avaliacao = cliente.post(f"/disciplinas/{c['disc_a']}/avaliacoes", json={"nome": nome, "periodo_id": "p1"}, headers=c["a"])
     assert avaliacao.status_code == 201
     nota = cliente.put(f"/avaliacoes/{avaliacao.json()['id']}/notas/{aluno_id}", json={"valor": valor}, headers=c["a"])
     assert nota.status_code == 204
@@ -351,19 +351,19 @@ def test_furo_m2_pedido_em_data_passada_e_recusado(cliente, cenario):
 
 # ------------------------------------------------------------------ 7.x: avaliacoes e alunos
 
-def test_furo_7_9_corrigir_nome_e_peso_da_avaliacao_preserva_as_notas(cliente, cenario):
+def test_furo_7_9_corrigir_nome_e_publicacao_da_avaliacao_preserva_as_notas(cliente, cenario):
     c = cenario
     aluno_id = c["aluno"]["id"]
     db.matricular(aluno_id, c["disc_a"])
-    avaliacao = lancar_nota_pela_api(cliente, c, aluno_id, valor=6, nome="P1", peso=40)
+    avaliacao = lancar_nota_pela_api(cliente, c, aluno_id, valor=6)
     boletim = cliente.get(f"/alunos/{aluno_id}/boletim", headers=c["escola"]).json()
-    assert boletim[0]["notas"][0]["valor"] == 6  # ancora: a nota existe
-    resposta = cliente.patch(f"/avaliacoes/{avaliacao['id']}", json={"nome": "Prova 1", "peso": 50}, headers=c["a"])
+    assert next(n for n in boletim[0]["notas"] if n["avaliacao"]["id"] == avaliacao["id"])["valor"] == 6
+    resposta = cliente.patch(f"/avaliacoes/{avaliacao['id']}", json={"nome": "Prova 1", "publicada": True}, headers=c["a"])
     # correto: 200 com os dados corrigidos (hoje a rota nao existe: 405)
     assert resposta.status_code == 200
-    assert resposta.json()["nome"] == "Prova 1" and resposta.json()["peso"] == 50
+    assert resposta.json()["nome"] == "Prova 1" and resposta.json()["peso"] == 1 and resposta.json()["publicada"] is True
     depois = cliente.get(f"/alunos/{aluno_id}/boletim", headers=c["escola"]).json()
-    assert depois[0]["notas"][0]["valor"] == 6  # a nota continua
+    assert next(n for n in depois[0]["notas"] if n["avaliacao"]["id"] == avaliacao["id"])["valor"] == 6
 
 
 # furo 7.10 corrigido pela att 3: a media deixou de ser editavel, entao o teste agora passa de verdade.

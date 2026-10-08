@@ -34,6 +34,7 @@ from routers import ia as rota_ia
 from routers import turmas_salas as rota_turmas_salas
 from routers import eventos as rota_eventos
 from routers import pedidos as rota_pedidos
+from routers import regra as rota_regra
 from routers.semestres import choque_da_grade, exigir_semestre_aberto
 from routers.pedidos import conferir_data
 from schemas import AlunoEntrada, AlunoAtualizacao, AlunoSaida, AlunoCriacaoSaida, AlunoAtualizacaoSaida, DisciplinaEntrada, DisciplinaAtualizacao, DisciplinaSaida, Pagina, SenhaProvisoriaSaida
@@ -60,6 +61,7 @@ app.include_router(rota_ia.router)
 app.include_router(rota_turmas_salas.router)
 app.include_router(rota_eventos.router)
 app.include_router(rota_pedidos.router)
+app.include_router(rota_regra.router)
 
 professor = [Depends(auth.exige_escola)]
 equipe = [Depends(auth.exige_equipe)]
@@ -197,10 +199,12 @@ def criar_disciplina(disciplina: DisciplinaEntrada):
         validar_professor(disciplina.professor_id)
     validar_turma_e_sala(disciplina.turma_id, disciplina.sala_id)
     try:
-        return db.inserir_disciplina(
+        criada = db.inserir_disciplina(
             disciplina.nome, disciplina.carga_horaria, disciplina.professor_id,
             disciplina.turma_id, disciplina.sala_id,
         )
+        db.sincronizar_avaliacoes(criada["id"])
+        return criada
     except UniqueViolation:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Disciplina já cadastrada")
     except ValueError as erro:

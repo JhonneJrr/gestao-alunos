@@ -15,7 +15,8 @@ Boas práticas que você deve aplicar:
 
 from datetime import date, datetime
 from typing import Generic, List, Literal, Optional, TypeVar
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 
 # --------------------------------------------------------------------------
@@ -488,31 +489,183 @@ class Pagina(BaseModel, Generic[T]):
 # AVALIACOES, NOTAS E BOLETIM
 # --------------------------------------------------------------------------
 
+class PeriodoAvaliacao(BaseModel):
+    id: str = Field(min_length=1, max_length=10)
+    nome: str
+    inicio: date
+    fim: date
+    fechado: bool
+
+    @model_validator(mode="after")
+    def validar_datas(self):
+        if self.inicio >= self.fim:
+            raise ValueError("O início do período deve ser antes do fim.")
+        return self
+
+
+class ItemAvaliacao(BaseModel):
+    id: str = Field(min_length=1, max_length=10)
+    nome: str = Field(max_length=100)
+    tipo: str
+    peso: float
+
+    @model_validator(mode="after")
+    def validar_item(self):
+        self.nome = self.nome.strip()
+        if not self.nome:
+            raise ValueError("O nome do item não pode ser vazio.")
+        if self.tipo not in ("Prova", "Trabalho"):
+            raise ValueError("O tipo do item deve ser Prova ou Trabalho.")
+        if not 0 < self.peso < float("inf"):
+            raise ValueError("O peso do item deve ser maior que zero.")
+        return self
+
+
+class ExtrasAvaliacao(BaseModel):
+    permitido: bool
+    max: int
+    peso: float
+
+    @field_validator("max", mode="before")
+    @classmethod
+    def validar_max(cls, valor):
+        if type(valor) is not int or not 0 <= valor <= 5:
+            raise ValueError("O máximo de extras deve ser um inteiro de 0 a 5.")
+        return valor
+
+    @field_validator("peso")
+    @classmethod
+    def validar_peso(cls, valor):
+        if not 0 < valor < float("inf"):
+            raise ValueError("O peso das extras deve ser maior que zero.")
+        return valor
+
+
+class ParticipacaoAvaliacao(BaseModel):
+    ativo: bool
+    peso: float
+
+    @field_validator("peso")
+    @classmethod
+    def validar_peso(cls, valor):
+        if not 0 < valor < float("inf"):
+            raise ValueError("O peso da participação deve ser maior que zero.")
+        return valor
+
+
+class RecuperacaoAvaliacao(BaseModel):
+    ativo: bool
+    modo: str
+
+    @field_validator("modo")
+    @classmethod
+    def validar_modo(cls, valor):
+        if valor not in ("menor", "media"):
+            raise ValueError("O modo de recuperação deve ser menor ou media.")
+        return valor
+
+
+class FinalAvaliacao(BaseModel):
+    ativo: bool
+
+
+class RegraAvaliacao(BaseModel):
+    tipo: str
+    periodos: List[PeriodoAvaliacao]
+    itens: List[ItemAvaliacao]
+    extras: ExtrasAvaliacao
+    participacao: ParticipacaoAvaliacao
+    recuperacao: RecuperacaoAvaliacao
+    final: FinalAvaliacao
+    arred: str
+    mediaMin: float
+    freqMin: float
+    conselho: bool
+
+    @model_validator(mode="after")
+    def validar_regra(self):
+        if not 1 <= len(self.periodos) <= 4:
+            raise ValueError("Informe de 1 a 4 períodos.")
+        if len({p.id for p in self.periodos}) != len(self.periodos):
+            raise ValueError("Os ids dos períodos devem ser únicos.")
+        for anterior, atual in zip(self.periodos, self.periodos[1:]):
+            if anterior.fim >= atual.inicio:
+                raise ValueError("Os períodos devem estar em ordem e sem sobreposição.")
+        if not self.itens:
+            raise ValueError("Informe pelo menos um item obrigatório.")
+        if len({i.id for i in self.itens}) != len(self.itens):
+            raise ValueError("Os ids dos itens devem ser únicos.")
+        if len({i.nome.casefold() for i in self.itens}) != len(self.itens):
+            raise ValueError("Os nomes dos itens devem ser únicos.")
+        if self.arred not in ("0,1", "0,5", "inteiro"):
+            raise ValueError("O arredondamento deve ser 0,1, 0,5 ou inteiro.")
+        if not 0 <= self.mediaMin <= 10:
+            raise ValueError("A média mínima deve estar entre 0 e 10.")
+        if not 0 <= self.freqMin <= 100:
+            raise ValueError("A frequência mínima deve estar entre 0 e 100.")
+        return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def validar_formato(cls, dados, validar):
+        try:
+            return validar(dados)
+        except ValidationError as erro:
+            causa = erro.errors()[0].get("ctx", {}).get("error")
+            mensagem = str(causa) if causa else "Regra de avaliação inválida: confira os campos obrigatórios, tipos e datas."
+            raise PydanticCustomError("regra_invalida", mensagem)
+
+
 class AvaliacaoEntrada(BaseModel):
+    model_config = {"extra": "forbid"}
     nome: str = Field(min_length=1, max_length=100)
-    peso: int = Field(gt=0, le=100)
+    periodo_id: str = Field(min_length=1, max_length=10)
+
+    @field_validator("nome", mode="before")
+    @classmethod
+    def tirar_espacos(cls, nome):
+        return nome.strip() if isinstance(nome, str) else nome
 
 
 class AvaliacaoAtualizacao(BaseModel):
+    model_config = {"extra": "forbid"}
     nome: Optional[str] = Field(default=None, min_length=1, max_length=100)
-    peso: Optional[int] = Field(default=None, gt=0, le=100)
+    publicada: Optional[bool] = None
+    prazo: Optional[date] = None
+
+    @field_validator("nome", mode="before")
+    @classmethod
+    def tirar_espacos(cls, nome):
+        return nome.strip() if isinstance(nome, str) else nome
 
     @model_validator(mode="after")
     def validar_campos(self):
         campos = self.model_dump(exclude_unset=True)
         if not campos:
             raise ValueError("Informe ao menos um campo")
-        for campo in ("nome", "peso"):
+        for campo in ("nome", "publicada"):
             if campo in campos and campos[campo] is None:
                 raise ValueError(f"{campo} não pode ser nulo")
         return self
 
 
-class AvaliacaoSaida(BaseModel):
+class AvaliacaoResumo(BaseModel):
     id: int
     disciplina_id: int
     nome: str
-    peso: int
+    peso: float
+
+
+class AvaliacaoSaida(AvaliacaoResumo):
+    periodo_id: Optional[str]
+    tipo: str
+    item_id: Optional[str]
+    publicada: bool
+    prazo: Optional[date]
+
+
+class PublicarAvaliacoesEntrada(BaseModel):
+    periodo_id: Optional[str] = None
 
 
 class NotaEntrada(BaseModel):
@@ -520,7 +673,7 @@ class NotaEntrada(BaseModel):
 
 
 class NotaDaMateria(BaseModel):
-    avaliacao: AvaliacaoSaida
+    avaliacao: AvaliacaoResumo
     valor: Optional[float]
 
 
@@ -533,7 +686,7 @@ class BoletimDaMateria(BaseModel):
 
 class AvaliacaoPendente(BaseModel):
     disciplina: DisciplinaAninhada
-    avaliacao: AvaliacaoSaida
+    avaliacao: AvaliacaoResumo
 
 
 # --------------------------------------------------------------------------
@@ -763,7 +916,7 @@ class PortalEstadoSaida(BaseModel):
     alunos: List[PortalAlunoSaida]
     disciplinas: List[PortalDisciplinaSaida]
     matriculas: List[PortalMatriculaSaida]
-    avaliacoes: List[AvaliacaoSaida]
+    avaliacoes: List[AvaliacaoResumo]
     notas: List[PortalNotaSaida]
     aulas: List[PortalAulaSaida]
     avisos: List[PortalAvisoSaida]

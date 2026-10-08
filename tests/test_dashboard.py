@@ -9,7 +9,7 @@ def _montar(cliente, prof):
     cai = db.inserir_aluno("Cai", 22, "3", 0)
     for a in (ana, bia):
         db.matricular(a["id"], d["id"])
-    av = cliente.post(f"/disciplinas/{d['id']}/avaliacoes", json={"nome": "P1", "peso": 100}, headers=prof).json()
+    av = db.inserir_avaliacao(d["id"], "P1", 100)
     cliente.put(f"/avaliacoes/{av['id']}/notas/{ana['id']}", json={"valor": 10}, headers=prof)
     cliente.put(f"/avaliacoes/{av['id']}/notas/{bia['id']}", json={"valor": 4}, headers=prof)
     for data, presentes in (("2026-10-01", (ana, bia)), ("2026-10-02", (ana,))):
@@ -45,9 +45,8 @@ def test_dashboard_media_ponderada_bate_com_situacao(cliente, prof):
     aluno = db.inserir_aluno("Ana", 20, "1", 0)
     db.matricular(aluno["id"], d["id"])
     for nome, peso, nota in (("P1", 40, 10), ("P2", 60, 5)):
-        r = cliente.post(f"/disciplinas/{d['id']}/avaliacoes", json={"nome": nome, "peso": peso}, headers=prof)
-        assert r.status_code == 201
-        av = r.json()
+        av = db.inserir_avaliacao(d["id"], nome, peso)
+        assert av["nome"] == nome and av["peso"] == peso
         assert cliente.put(f"/avaliacoes/{av['id']}/notas/{aluno['id']}", json={"valor": nota}, headers=prof).status_code == 204
     dashboard = cliente.get("/dashboard", headers=prof)
     assert dashboard.status_code == 200
