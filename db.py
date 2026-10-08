@@ -1652,35 +1652,44 @@ def avaliacoes_pendentes(professor_id=None):
 # --------------------------------------------------------------------------
 
 def agenda_do_dia(data, professor_id=None):
-    return consultar(
-        """
-        SELECT a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.data,
-               to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem, a.remarcada_de,
-               EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita,
-               (SELECT COUNT(*) FROM presencas p WHERE p.aula_id = a.id AND p.presente) AS presentes,
-               (SELECT COUNT(*) FROM matriculas m WHERE m.disciplina_id = a.disciplina_id) AS total
-        FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
-        WHERE a.data = %s
-          AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY a.hora_inicio NULLS LAST, d.nome, a.id
-        """,
-        (data, professor_id, professor_id),
+    chamada = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    presentes = select(func.count()).select_from(Presenca).where(
+        Presenca.aula_id == Aula.id, Presenca.presente.is_(True)
+    ).correlate(Aula).scalar_subquery()
+    total = select(func.count()).select_from(Matricula).where(
+        Matricula.disciplina_id == Aula.disciplina_id
+    ).correlate(Aula).scalar_subquery()
+    consulta = (
+        select(Aula.id.label("aula_id"), Aula.disciplina_id, Disciplina.nome.label("disciplina_nome"),
+               Aula.data, func.to_char(Aula.hora_inicio, "HH24:MI").label("hora_inicio"),
+               func.to_char(Aula.hora_fim, "HH24:MI").label("hora_fim"),
+               Aula.status, Aula.origem, Aula.remarcada_de, chamada.label("chamada_feita"),
+               presentes.label("presentes"), total.label("total"))
+        .select_from(Aula).join(Disciplina, Disciplina.id == Aula.disciplina_id)
+        .where(Aula.data == data)
+        .order_by(Aula.hora_inicio.nulls_last(), Disciplina.nome, Aula.id)
     )
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(consulta).mappings()]
 
 
 def agenda_do_mes(inicio, professor_id=None):
-    return consultar(
-        """
-        SELECT a.data, a.id AS aula_id, a.disciplina_id, d.nome AS disciplina_nome, a.status,
-               EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita
-        FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
-        WHERE a.data >= %s AND a.data < (%s::date + INTERVAL '1 month')
-          AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY a.data, a.hora_inicio NULLS LAST, d.nome, a.id
-        """,
-        (inicio, inicio, professor_id, professor_id),
+    from sqlalchemy import Date, cast, literal_column
+
+    chamada = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    consulta = (
+        select(Aula.data, Aula.id.label("aula_id"), Aula.disciplina_id,
+               Disciplina.nome.label("disciplina_nome"), Aula.status, chamada.label("chamada_feita"))
+        .select_from(Aula).join(Disciplina, Disciplina.id == Aula.disciplina_id)
+        .where(Aula.data >= inicio, Aula.data < cast(inicio, Date) + literal_column("INTERVAL '1 month'"))
+        .order_by(Aula.data, Aula.hora_inicio.nulls_last(), Disciplina.nome, Aula.id)
     )
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(consulta).mappings()]
 
 
 def inserir_aula(disciplina_id, data, hora_inicio=None, hora_fim=None):
@@ -1708,43 +1717,37 @@ def buscar_aula_do_dia(disciplina_id, data):
 
 
 def atualizar_aula(aula_id, **campos):
-    colunas = ", ".join(f"{coluna} = %s" for coluna in campos)
-    valores = tuple(campos.values())
+    from sqlalchemy import case
+
     if "data" in campos:
-        colunas += ", remarcada_de = CASE WHEN data <> %s THEN COALESCE(remarcada_de, data) ELSE remarcada_de END"
-        valores += (campos["data"],)
-    return executar_retornando(
-        f"""
-        UPDATE aulas SET {colunas} WHERE id = %s
-        RETURNING id, disciplina_id, data, to_char(hora_inicio, 'HH24:MI') AS hora_inicio,
-                  to_char(hora_fim, 'HH24:MI') AS hora_fim, status, origem, remarcada_de
-        """,
-        valores + (aula_id,),
-    )
+        campos["remarcada_de"] = case(
+            (Aula.data != campos["data"], func.coalesce(Aula.remarcada_de, Aula.data)),
+            else_=Aula.remarcada_de,
+        )
+    with sessao() as s:
+        return _dict_linha(s.execute(
+            update(Aula).where(Aula.id == aula_id).values(**campos)
+            .returning(Aula.id, Aula.disciplina_id, Aula.data,
+                       func.to_char(Aula.hora_inicio, "HH24:MI").label("hora_inicio"),
+                       func.to_char(Aula.hora_fim, "HH24:MI").label("hora_fim"),
+                       Aula.status, Aula.origem, Aula.remarcada_de)
+        ).mappings().first())
 
 
 def registrar_chamada(disciplina_id, data, presencas):
     # uma transacao so: se algum aluno nao existir, nada e gravado
-    conexao = conectar()
-    try:
-        cursor = conexao.cursor()
-        cursor.execute(
-            "INSERT INTO aulas (disciplina_id, data) VALUES (%s, %s) ON CONFLICT (disciplina_id, data) DO NOTHING",
-            (disciplina_id, data),
-        )
-        cursor.execute("SELECT id FROM aulas WHERE disciplina_id = %s AND data = %s", (disciplina_id, data))
-        aula_id = cursor.fetchone()["id"]
+    with sessao() as s:
+        s.execute(pg_insert(Aula).values(disciplina_id=disciplina_id, data=data)
+                  .on_conflict_do_nothing(index_elements=[Aula.disciplina_id, Aula.data]))
+        aula_id = s.scalar(select(Aula.id).where(Aula.disciplina_id == disciplina_id, Aula.data == data))
         for item in presencas:
-            cursor.execute(
-                """
-                INSERT INTO presencas (aula_id, aluno_id, presente) VALUES (%s, %s, %s)
-                ON CONFLICT (aula_id, aluno_id) DO UPDATE SET presente = EXCLUDED.presente
-                """,
-                (aula_id, item["aluno_id"], item["presente"]),
+            insercao = pg_insert(Presenca).values(
+                aula_id=aula_id, aluno_id=item["aluno_id"], presente=item["presente"]
             )
-        conexao.commit()
-    finally:
-        conexao.close()
+            s.execute(insercao.on_conflict_do_update(
+                index_elements=[Presenca.aula_id, Presenca.aluno_id],
+                set_={"presente": insercao.excluded.presente},
+            ))
 
 
 def listar_aulas(disciplina_id):
@@ -1755,29 +1758,26 @@ def listar_aulas(disciplina_id):
 
 
 def aulas_das_disciplinas(disciplina_ids):
-    return consultar(
-        """
-        SELECT a.id, a.disciplina_id, a.data,
-               to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, a.status, a.origem, a.remarcada_de,
-               EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = a.id) AS chamada_feita
-        FROM aulas a WHERE a.disciplina_id = ANY(%s)
-        ORDER BY a.data, a.hora_inicio NULLS LAST, a.id
-        """,
-        (list(disciplina_ids),),
-    )
+    chamada = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(
+            select(Aula.id, Aula.disciplina_id, Aula.data,
+                   func.to_char(Aula.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(Aula.hora_fim, "HH24:MI").label("hora_fim"),
+                   Aula.status, Aula.origem, Aula.remarcada_de, chamada.label("chamada_feita"))
+            .where(Aula.disciplina_id.in_(list(disciplina_ids)))
+            .order_by(Aula.data, Aula.hora_inicio.nulls_last(), Aula.id)
+        ).mappings()]
 
 
 def presencas_do_dia(disciplina_id, data):
-    return consultar(
-        """
-        SELECT p.aluno_id, p.presente FROM presencas p
-        JOIN aulas a ON a.id = p.aula_id
-        WHERE a.disciplina_id = %s AND a.data = %s
-        ORDER BY p.aluno_id
-        """,
-        (disciplina_id, data),
-    )
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(
+            select(Presenca.aluno_id, Presenca.presente)
+            .join(Aula, Aula.id == Presenca.aula_id)
+            .where(Aula.disciplina_id == disciplina_id, Aula.data == data)
+            .order_by(Presenca.aluno_id)
+        ).mappings()]
 
 
 def presencas_das_aulas(aula_ids):
@@ -1789,41 +1789,54 @@ def presencas_das_aulas(aula_ids):
 
 
 def frequencia_da_turma(disciplina_id, professor_id=None):
-    tabela, parametros = _alunos_com_media(professor_id)
-    return consultar(
-        f"""
-        SELECT al.*,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id
-                 AND au.status = 'agendada'
-                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
-               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
-                 WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = al.id AND p.presente) AS presentes
-        FROM matriculas m
-        JOIN {tabela} al ON al.id = m.aluno_id
-        WHERE m.disciplina_id = %s
-        ORDER BY al.id
-        """,
-        parametros + (disciplina_id,),
+    from sqlalchemy import Integer, Numeric, cast
+    from sqlalchemy.dialects.postgresql import ARRAY
+
+    medias = {aluno_id: regras.media_simples(valores) for aluno_id, valores in medias_por_aluno(professor_id).items()}
+    medias = func.unnest(cast(list(medias), ARRAY(Integer)), cast(list(medias.values()), ARRAY(Numeric)))
+    medias = medias.table_valued("id", "media").render_derived(name="medias")
+    chamada = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    aulas = select(func.count()).select_from(Aula).where(
+        Aula.disciplina_id == Matricula.disciplina_id, Aula.status == "agendada", chamada
+    ).correlate(Matricula).scalar_subquery()
+    presentes = (
+        select(func.count()).select_from(Presenca).join(Aula, Aula.id == Presenca.aula_id)
+        .where(Aula.disciplina_id == Matricula.disciplina_id, Presenca.aluno_id == Aluno.id,
+               Presenca.presente.is_(True))
+        .correlate(Matricula, Aluno).scalar_subquery()
     )
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(
+            select(Aluno.id, Aluno.nome, Aluno.idade, Aluno.matricula, Aluno.turma_id,
+                   Turma.nome.label("turma_nome"), cast(func.coalesce(medias.c.media, 0), Numeric(4, 2)).label("media"),
+                   aulas.label("aulas"), presentes.label("presentes"))
+            .select_from(Matricula).join(Aluno, Aluno.id == Matricula.aluno_id)
+            .outerjoin(Turma, Turma.id == Aluno.turma_id).outerjoin(medias, medias.c.id == Aluno.id)
+            .where(Matricula.disciplina_id == disciplina_id).order_by(Aluno.id)
+        ).mappings()]
 
 
 def linhas_frequencia_aluno(aluno_id, professor_id=None):
-    return consultar(
-        """
-        SELECT d.id AS d_id, d.nome AS d_nome, d.carga_horaria,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = d.id
-                 AND au.status = 'agendada'
-                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
-               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
-                 WHERE au.disciplina_id = d.id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
-        FROM matriculas m
-        JOIN disciplinas d ON d.id = m.disciplina_id
-        WHERE m.aluno_id = %s
-          AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY d.id
-        """,
-        (aluno_id, professor_id, professor_id),
+    chamada = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    aulas = select(func.count()).select_from(Aula).where(
+        Aula.disciplina_id == Disciplina.id, Aula.status == "agendada", chamada
+    ).correlate(Disciplina).scalar_subquery()
+    presentes = (
+        select(func.count()).select_from(Presenca).join(Aula, Aula.id == Presenca.aula_id)
+        .where(Aula.disciplina_id == Disciplina.id, Presenca.aluno_id == Matricula.aluno_id,
+               Presenca.presente.is_(True))
+        .correlate(Disciplina, Matricula).scalar_subquery()
     )
+    consulta = (
+        select(Disciplina.id.label("d_id"), Disciplina.nome.label("d_nome"), Disciplina.carga_horaria,
+               aulas.label("aulas"), presentes.label("presentes"))
+        .select_from(Matricula).join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+        .where(Matricula.aluno_id == aluno_id).order_by(Disciplina.id)
+    )
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(consulta).mappings()]
 
 
 # --------------------------------------------------------------------------
@@ -2113,76 +2126,89 @@ def aprovar_pedido(pedido_id, status_atual, aceitar_sugestao=False):
 
 def sala_efetiva_da_aula(aula_id):
     # Mesma regra de aulas_do_dia_no_semestre: pedido que criou a aula, item da grade ou disciplina.
-    linha = consultar(
-        """
-        SELECT COALESCE(p.sala_id, g.sala_id, d.sala_id) AS sala_id
-        FROM aulas a
-        JOIN disciplinas d ON d.id = a.disciplina_id
-        LEFT JOIN pedidos_aula p ON p.aula_id = a.id
-        LEFT JOIN grade g ON g.disciplina_id = a.disciplina_id
-             AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
-        WHERE a.id = %s
-        """,
-        (aula_id,), um=True,
-    )
-    return linha["sala_id"] if linha is not None else None
+    from sqlalchemy import Integer, cast
+    from models import Grade
+
+    with sessao() as s:
+        return s.scalar(
+            select(func.coalesce(PedidoAula.sala_id, Grade.sala_id, Disciplina.sala_id))
+            .select_from(Aula).join(Disciplina, Disciplina.id == Aula.disciplina_id)
+            .outerjoin(PedidoAula, PedidoAula.aula_id == Aula.id)
+            .outerjoin(Grade, (Grade.disciplina_id == Aula.disciplina_id)
+                       & (Grade.dia_semana == cast(func.extract("isodow", Aula.data), Integer))
+                       & (Grade.hora_inicio == Aula.hora_inicio))
+            .where(Aula.id == aula_id)
+        )
 
 
 def feriados_do_dia(data):
-    return consultar(
-        """SELECT titulo, data, fim FROM eventos
-           WHERE tipo = 'feriado' AND data <= %s AND COALESCE(fim, data) >= %s ORDER BY data, id""",
-        (data, data),
-    )
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(
+            select(Evento.titulo, Evento.data, Evento.fim)
+            .where(Evento.tipo == "feriado", Evento.data <= data, func.coalesce(Evento.fim, Evento.data) >= data)
+            .order_by(Evento.data, Evento.id)
+        ).mappings()]
 
 
 def aulas_do_dia_no_semestre(data, semestre_id):
     # sala_id é a sala efetiva: a do pedido que criou a aula, a do item da grade ou a da disciplina.
-    return consultar(
-        """
-        SELECT a.id, a.disciplina_id, a.status, to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(a.hora_fim, 'HH24:MI') AS hora_fim, d.nome AS disciplina_nome, d.professor_id,
-               d.turma_id, t.nome AS turma_nome, COALESCE(p.sala_id, g.sala_id, d.sala_id) AS sala_id,
-               sa.nome AS sala_nome
-        FROM aulas a
-        JOIN disciplinas d ON d.id = a.disciplina_id
-        LEFT JOIN turmas t ON t.id = d.turma_id
-        LEFT JOIN pedidos_aula p ON p.aula_id = a.id
-        LEFT JOIN grade g ON g.disciplina_id = a.disciplina_id
-             AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
-        LEFT JOIN salas sa ON sa.id = COALESCE(p.sala_id, g.sala_id, d.sala_id)
-        WHERE a.data = %s AND d.semestre_id = %s
-        ORDER BY a.id
-        """,
-        (data, semestre_id),
-    )
+    from sqlalchemy import Integer, cast
+    from models import Grade
+
+    sala_id = func.coalesce(PedidoAula.sala_id, Grade.sala_id, Disciplina.sala_id)
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(
+            select(Aula.id, Aula.disciplina_id, Aula.status,
+                   func.to_char(Aula.hora_inicio, "HH24:MI").label("hora_inicio"),
+                   func.to_char(Aula.hora_fim, "HH24:MI").label("hora_fim"),
+                   Disciplina.nome.label("disciplina_nome"), Disciplina.professor_id, Disciplina.turma_id,
+                   Turma.nome.label("turma_nome"), sala_id.label("sala_id"), Sala.nome.label("sala_nome"))
+            .select_from(Aula).join(Disciplina, Disciplina.id == Aula.disciplina_id)
+            .outerjoin(Turma, Turma.id == Disciplina.turma_id)
+            .outerjoin(PedidoAula, PedidoAula.aula_id == Aula.id)
+            .outerjoin(Grade, (Grade.disciplina_id == Aula.disciplina_id)
+                       & (Grade.dia_semana == cast(func.extract("isodow", Aula.data), Integer))
+                       & (Grade.hora_inicio == Aula.hora_inicio))
+            .outerjoin(Sala, Sala.id == sala_id)
+            .where(Aula.data == data, Disciplina.semestre_id == semestre_id).order_by(Aula.id)
+        ).mappings()]
 
 
 def aulas_futuras_do_semestre(semestre_id, disciplina_id=None, professor_id=None):
     # Sem semestre_id, confere todas as aulas futuras do professor (menos as de semestre encerrado); sala_id e a sala efetiva.
-    return consultar(
-        """
-        SELECT a.id, a.disciplina_id, a.data, a.origem, a.remarcada_de,
-               EXTRACT(ISODOW FROM a.data)::int AS dia_semana,
-               to_char(a.hora_inicio, 'HH24:MI') AS hora_inicio,
-               to_char(a.hora_fim, 'HH24:MI') AS hora_fim,
-               d.nome AS disciplina_nome, d.professor_id, d.turma_id, t.nome AS turma_nome,
-               p.sala_id AS sala_pedido_id, g.sala_id AS sala_grade_id,
-               COALESCE(p.sala_id, g.sala_id, d.sala_id) AS sala_id, sa.nome AS sala_nome
-        FROM aulas a JOIN disciplinas d ON d.id = a.disciplina_id
-        LEFT JOIN turmas t ON t.id = d.turma_id
-        LEFT JOIN pedidos_aula p ON p.aula_id = a.id
-        LEFT JOIN grade g ON g.disciplina_id = a.disciplina_id
-             AND g.dia_semana = EXTRACT(ISODOW FROM a.data)::int AND g.hora_inicio = a.hora_inicio
-        LEFT JOIN salas sa ON sa.id = COALESCE(p.sala_id, g.sala_id, d.sala_id)
-        WHERE (%s IS NULL OR d.semestre_id = %s) AND a.data >= %s AND a.status = 'agendada'
-          AND NOT EXISTS (SELECT 1 FROM semestres s WHERE s.id = d.semestre_id AND s.encerrado_em IS NOT NULL)
-          AND (%s IS NULL OR d.id = %s)
-          AND (%s IS NULL OR d.professor_id = %s)
-        ORDER BY a.data, a.id
-        """,
-        (semestre_id, semestre_id, date.today(), disciplina_id, disciplina_id, professor_id, professor_id),
+    from sqlalchemy import Integer, cast
+    from models import Grade
+
+    dia_semana = cast(func.extract("isodow", Aula.data), Integer)
+    sala_id = func.coalesce(PedidoAula.sala_id, Grade.sala_id, Disciplina.sala_id)
+    encerrado = select(Semestre.id).where(
+        Semestre.id == Disciplina.semestre_id, Semestre.encerrado_em.is_not(None)
+    ).exists()
+    consulta = (
+        select(Aula.id, Aula.disciplina_id, Aula.data, Aula.origem, Aula.remarcada_de,
+               dia_semana.label("dia_semana"),
+               func.to_char(Aula.hora_inicio, "HH24:MI").label("hora_inicio"),
+               func.to_char(Aula.hora_fim, "HH24:MI").label("hora_fim"),
+               Disciplina.nome.label("disciplina_nome"), Disciplina.professor_id, Disciplina.turma_id,
+               Turma.nome.label("turma_nome"), PedidoAula.sala_id.label("sala_pedido_id"),
+               Grade.sala_id.label("sala_grade_id"), sala_id.label("sala_id"), Sala.nome.label("sala_nome"))
+        .select_from(Aula).join(Disciplina, Disciplina.id == Aula.disciplina_id)
+        .outerjoin(Turma, Turma.id == Disciplina.turma_id)
+        .outerjoin(PedidoAula, PedidoAula.aula_id == Aula.id)
+        .outerjoin(Grade, (Grade.disciplina_id == Aula.disciplina_id)
+                   & (Grade.dia_semana == dia_semana) & (Grade.hora_inicio == Aula.hora_inicio))
+        .outerjoin(Sala, Sala.id == sala_id)
+        .where(Aula.data >= date.today(), Aula.status == "agendada", ~encerrado)
+        .order_by(Aula.data, Aula.id)
     )
+    if semestre_id is not None:
+        consulta = consulta.where(Disciplina.semestre_id == semestre_id)
+    if disciplina_id is not None:
+        consulta = consulta.where(Disciplina.id == disciplina_id)
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(consulta).mappings()]
 
 
 # --------------------------------------------------------------------------
@@ -2190,22 +2216,23 @@ def aulas_futuras_do_semestre(semestre_id, disciplina_id=None, professor_id=None
 # --------------------------------------------------------------------------
 
 def todos_alunos_resumo(professor_id=None):
-    return consultar(
-        """SELECT id, nome FROM alunos
-        WHERE %s IS NULL OR EXISTS (
-            SELECT 1 FROM matriculas m JOIN disciplinas d ON d.id = m.disciplina_id
-            WHERE m.aluno_id = alunos.id AND d.professor_id = %s
+    consulta = select(Aluno.id, Aluno.nome).order_by(Aluno.id)
+    if professor_id is not None:
+        matriculado = (
+            select(Matricula.id).join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+            .where(Matricula.aluno_id == Aluno.id, Disciplina.professor_id == professor_id).exists()
         )
-        ORDER BY id""",
-        (professor_id, professor_id),
-    )
+        consulta = consulta.where(matriculado)
+    with sessao() as s:
+        return [_dict_linha(linha) for linha in s.execute(consulta).mappings()]
 
 
 def contar_disciplinas(professor_id=None):
-    return consultar(
-        "SELECT COUNT(*) AS n FROM disciplinas WHERE %s IS NULL OR professor_id = %s",
-        (professor_id, professor_id), um=True,
-    )["n"]
+    consulta = select(func.count()).select_from(Disciplina)
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        return s.scalar(consulta)
 
 
 def medias_por_aluno(professor_id=None, so_publicadas=False):
@@ -2221,20 +2248,24 @@ def medias_por_aluno(professor_id=None, so_publicadas=False):
 
 
 def percentuais_por_aluno(professor_id=None):
-    linhas = consultar(
-        """
-        SELECT m.aluno_id,
-               (SELECT COUNT(*) FROM aulas au WHERE au.disciplina_id = m.disciplina_id
-                 AND au.status = 'agendada'
-                 AND EXISTS (SELECT 1 FROM presencas p WHERE p.aula_id = au.id)) AS aulas,
-               (SELECT COUNT(*) FROM presencas p JOIN aulas au ON au.id = p.aula_id
-                 WHERE au.disciplina_id = m.disciplina_id AND p.aluno_id = m.aluno_id AND p.presente) AS presentes
-        FROM matriculas m
-        JOIN disciplinas d ON d.id = m.disciplina_id
-        WHERE %s IS NULL OR d.professor_id = %s
-        """,
-        (professor_id, professor_id),
+    chamada = select(Presenca.aula_id).where(Presenca.aula_id == Aula.id).exists()
+    aulas = select(func.count()).select_from(Aula).where(
+        Aula.disciplina_id == Matricula.disciplina_id, Aula.status == "agendada", chamada
+    ).correlate(Matricula).scalar_subquery()
+    presentes = (
+        select(func.count()).select_from(Presenca).join(Aula, Aula.id == Presenca.aula_id)
+        .where(Aula.disciplina_id == Matricula.disciplina_id, Presenca.aluno_id == Matricula.aluno_id,
+               Presenca.presente.is_(True))
+        .correlate(Matricula).scalar_subquery()
     )
+    consulta = (
+        select(Matricula.aluno_id, aulas.label("aulas"), presentes.label("presentes"))
+        .join(Disciplina, Disciplina.id == Matricula.disciplina_id)
+    )
+    if professor_id is not None:
+        consulta = consulta.where(Disciplina.professor_id == professor_id)
+    with sessao() as s:
+        linhas = [_dict_linha(linha) for linha in s.execute(consulta).mappings()]
     resultado = {}
     for linha in linhas:
         resultado.setdefault(linha["aluno_id"], []).append((linha["presentes"], linha["aulas"]))
